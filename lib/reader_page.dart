@@ -23,6 +23,7 @@ class ReaderPage extends StatefulWidget {
     this.onPreviousChapter,
     this.onNextChapter,
     this.chapterStateAction,
+    this.downloadAction,
     this.onOpened,
   });
 
@@ -33,6 +34,10 @@ class ReaderPage extends StatefulWidget {
   final VoidCallback? onPreviousChapter;
   final VoidCallback? onNextChapter;
   final Widget? chapterStateAction;
+
+  // reader-download-in-controls-v1
+  // 常時重ねず、ほかの操作と同じ表示状態に従わせる。
+  final Widget? downloadAction;
 
   /// 本文画像を一度表示したことを通知する。
   /// 最後まで読んだことを意味するものではない。
@@ -633,6 +638,8 @@ class _ReaderPageState extends State<ReaderPage> with WidgetsBindingObserver {
                             ),
                             if (widget.chapterStateAction != null)
                               widget.chapterStateAction!,
+                            if (widget.downloadAction != null)
+                              widget.downloadAction!,
                             IconButton(
                               tooltip: '操作部分を隠す',
                               onPressed: () {

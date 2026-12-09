@@ -3,8 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/services/video_playback_speed.dart';
-import '../lib/video_speed_button.dart';
+import 'package:offline_comic_reader/services/video_playback_speed.dart';
+import 'package:offline_comic_reader/video_speed_button.dart';
 
 void main() {
   setUp(() => VideoPlaybackSpeed.remember(1));

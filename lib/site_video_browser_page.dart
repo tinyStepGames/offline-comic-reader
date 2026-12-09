@@ -1,4 +1,10 @@
 import 'services/site_video_browser_error.dart';
+import 'services/site_player_focus.dart';
+import 'services/site_player_reveal.dart';
+import 'services/site_player_window.dart';
+import 'site_player_chrome.dart';
+import 'site_player_presentation.dart';
+import 'site_player_focus_selector_dialog.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -69,10 +75,22 @@ class SiteVideoBrowserPage extends StatefulWidget {
     super.key,
     required this.url,
     required this.title,
+    this.playerSelector,
+    this.verifySettings = false,
+    this.environmentLoader,
   });
 
   final String url;
   final String title;
+
+  /// nullの場合は従来どおりページ全体から開始する。
+  final String? playerSelector;
+
+  /// 設定画面からの確認時だけ、利用者の確認結果を返す。
+  final bool verifySettings;
+
+  /// 自動開始のテスト用。通常利用では指定しない。
+  final Future<WebViewEnvironment?> Function()? environmentLoader;
 
   @override
   State<SiteVideoBrowserPage> createState() => _SiteVideoBrowserPageState();
@@ -88,8 +106,41 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
   bool _fullscreen = false;
   bool _popupNoticeShown = false;
   bool _mainDocumentLoaded = false;
+
+  final _playerWindow = SitePlayerWindow();
+  bool _autoWindowAttempted = false;
+  bool _windowChanging = false;
+  bool _chromePinned = false;
+  bool _manualImmersive = false;
+  bool _menuOpen = false;
+  bool _closing = false;
+  bool _allowClose = false;
+  bool _windowWarningShown = false;
+
+  bool get _immersivePlayer =>
+      !_chromePinned &&
+      (_manualImmersive ||
+          _fullscreen ||
+          (_automaticPlayerPresentation &&
+              _playerOnly &&
+              !_playerReveal.concealed &&
+              _error == null));
   final _blockedMainFrameUrls = <String>{};
   int _progress = 0;
+
+  bool _playerOnly = false;
+  bool _playerFocusBusy = false;
+  bool _checkingPlayerFocus = false;
+  int _playerFocusDocument = 0;
+  String _playerFocusSelector = 'iframe';
+  final _playerReveal = SitePlayerReveal();
+  Timer? _playerRevealDeadline;
+  int? _runningPlayerReveal;
+  String? _lastPlayerRevealMessage;
+  Timer? _playerFocusTimer;
+
+  bool get _automaticPlayerPresentation =>
+      widget.playerSelector != null && !widget.verifySettings;
   String? _error;
 
   @override
@@ -98,10 +149,209 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
 
     try {
       _policy = SiteVideoBrowserPolicy(widget.url);
+      final selector = widget.playerSelector;
+      if (selector != null) {
+        _playerFocusSelector = checkedSitePlayerFocusSelector(selector);
+      }
     } catch (error) {
       _error = '掲載ページのURLを確認できませんでした：$error';
     }
+
+    HardwareKeyboard.instance.addHandler(_handlePlayerKey);
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          _automaticPlayerPresentation &&
+          _policy != null &&
+          _error == null) {
+        unawaited(_prepare());
+      }
+    });
   }
+
+  bool _handlePlayerKey(KeyEvent event) {
+    if (!mounted ||
+        event is! KeyDownEvent ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return false;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      unawaited(_exitPlayerFullscreen());
+      return true;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.f11 && _prepared) {
+      unawaited(_togglePlayerFullscreen());
+      return true;
+    }
+
+    return false;
+  }
+
+  Future<void> _enterPlayerFullscreen() async {
+    if (_windowChanging || _closing) return;
+
+    setState(() => _windowChanging = true);
+
+    try {
+      await _playerWindow.enter();
+
+      if (!mounted || _closing) return;
+
+      setState(() {
+        _chromePinned = false;
+        _manualImmersive = true;
+      });
+    } catch (_) {
+      if (mounted && !_windowWarningShown) {
+        _windowWarningShown = true;
+        _notice(
+          'Windowsの全画面表示へ切り替えられませんでした。'
+          'ウィンドウ内でのプレーヤー表示は継続します。',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _windowChanging = false);
+    }
+  }
+
+  Future<void> _exitPlayerFullscreen() async {
+    if (_windowChanging || _closing) return;
+
+    // Escの後に自動で全画面へ入り直さない。
+    _autoWindowAttempted = true;
+
+    setState(() {
+      _windowChanging = true;
+      _chromePinned = true;
+      _manualImmersive = false;
+    });
+
+    try {
+      await _playerWindow.exit();
+    } catch (_) {
+      if (mounted) _notice('Windowsの全画面表示を解除できませんでした。');
+    } finally {
+      if (mounted) setState(() => _windowChanging = false);
+    }
+  }
+
+  Future<void> _togglePlayerFullscreen() async {
+    if (_windowChanging || _closing) return;
+
+    if (_playerWindow.active || _immersivePlayer) {
+      await _exitPlayerFullscreen();
+    } else {
+      await _enterPlayerFullscreen();
+    }
+  }
+
+  Future<void> _closePlayer([bool? verified]) async {
+    if (_closing) return;
+    _closing = true;
+
+    _playerRevealDeadline?.cancel();
+    _playerFocusTimer?.cancel();
+    _playerReveal.showPage();
+
+    try {
+      await _playerWindow.close();
+    } catch (_) {
+      if (mounted) {
+        _notice('元のウィンドウ状態へ戻す処理に失敗しました。');
+      }
+    }
+
+    if (!mounted) return;
+
+    setState(() => _allowClose = true);
+    await WidgetsBinding.instance.endOfFrame;
+
+    if (mounted) Navigator.of(context).pop(verified);
+  }
+
+  Future<void> _restoreWindowAfterDispose() async {
+    try {
+      await _playerWindow.close();
+    } catch (_) {
+      debugPrint('[site-player-window] restore failed');
+    }
+  }
+
+  Widget _playerToolbar() => Material(
+    color: Colors.black87,
+    child: SizedBox(
+      height: kToolbarHeight,
+      child: Row(
+        children: [
+          BackButton(onPressed: () => unawaited(_closePlayer())),
+          Expanded(
+            child: Text(
+              'サイト再生：${widget.title}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (_prepared)
+            IconButton(
+              key: const ValueKey('site-player-window-fullscreen'),
+              tooltip: _playerWindow.active || _immersivePlayer
+                  ? '全画面を解除'
+                  : '全画面で表示',
+              onPressed: _windowChanging
+                  ? null
+                  : () => unawaited(_togglePlayerFullscreen()),
+              icon: Icon(
+                _playerWindow.active || _immersivePlayer
+                    ? Icons.fullscreen_exit
+                    : Icons.fullscreen,
+              ),
+            ),
+          PopupMenuButton<String>(
+            tooltip: 'プレーヤーの操作',
+            onOpened: () => setState(() => _menuOpen = true),
+            onCanceled: () {
+              if (mounted) setState(() => _menuOpen = false);
+            },
+            onSelected: (value) {
+              setState(() => _menuOpen = false);
+              switch (value) {
+                case 'back':
+                  unawaited(_backInPage());
+                  break;
+                case 'home':
+                  unawaited(_home());
+                  break;
+                case 'reload':
+                  unawaited(_reload());
+                  break;
+                case 'copy':
+                  unawaited(_copyUrl());
+                  break;
+                case 'help':
+                  _showHelp();
+                  break;
+              }
+            },
+            itemBuilder: (_) => [
+              if (_prepared) ...[
+                const PopupMenuItem(value: 'back', child: Text('ページ内で戻る')),
+                const PopupMenuItem(value: 'home', child: Text('この話の掲載ページへ戻る')),
+                const PopupMenuItem(value: 'reload', child: Text('再読み込み')),
+              ],
+              if (_policy != null)
+                const PopupMenuItem(
+                  value: 'copy',
+                  child: Text('掲載ページのURLをコピー'),
+                ),
+              const PopupMenuItem(value: 'help', child: Text('この再生方式について')),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
 
   void _notice(String message) {
     if (!mounted) return;
@@ -122,7 +372,10 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
     try {
       WebViewEnvironment? environment;
 
-      if (Platform.isWindows) {
+      final loader = widget.environmentLoader;
+      if (loader != null) {
+        environment = await loader();
+      } else if (Platform.isWindows) {
         environment = await _SiteVideoWebViewEnvironment.get();
       }
 
@@ -132,6 +385,8 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
         _environment = environment;
         _prepared = true;
       });
+
+      _beginPlayerPresentation();
     } catch (error) {
       if (mounted) {
         setState(() => _error = 'ブラウザーを準備できませんでした：$error');
@@ -147,6 +402,8 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
 
     try {
       if (await controller.canGoBack()) {
+        if (!mounted) return;
+        _beginPlayerPresentation();
         await controller.goBack();
       } else {
         _notice('これより前のページはありません。');
@@ -162,6 +419,7 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
 
     try {
       if (mounted) setState(() => _error = null);
+      _beginPlayerPresentation();
       await controller.reload();
     } catch (error) {
       _notice('再読み込みできませんでした：$error');
@@ -175,6 +433,7 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
 
     try {
       if (mounted) setState(() => _error = null);
+      _beginPlayerPresentation();
 
       await controller.loadUrl(
         urlRequest: URLRequest(url: WebUri(policy.initial.toString())),
@@ -195,6 +454,412 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
       _notice('URLをコピーできませんでした：$error');
     }
   }
+
+  void _beginPlayerPresentation() {
+    _playerRevealDeadline?.cancel();
+    _playerFocusTimer?.cancel();
+
+    if (!_automaticPlayerPresentation) {
+      if (mounted) {
+        setState(() {
+          _playerReveal.showPage();
+          _playerOnly = false;
+        });
+      }
+      return;
+    }
+
+    late int generation;
+
+    setState(() {
+      generation = _playerReveal.begin();
+      _playerOnly = false;
+      _lastPlayerRevealMessage = null;
+    });
+
+    // ページのonLoadStopが届かない場合でも、永久に待たない。
+    _playerRevealDeadline = Timer(const Duration(seconds: 24), () {
+      if (!mounted || !_playerReveal.isWaiting(generation)) return;
+
+      setState(() {
+        _playerReveal.fail(
+          generation,
+          _error ?? _lastPlayerRevealMessage ?? '時間内にプレーヤーを確認できませんでした。',
+        );
+      });
+    });
+  }
+
+  bool _currentPlayerReveal(
+    int generation,
+    int document,
+    InAppWebViewController controller,
+  ) =>
+      mounted &&
+      _playerReveal.isWaiting(generation) &&
+      document == _playerFocusDocument &&
+      identical(controller, _controller);
+
+  void _startAutomaticPlayerFocus() {
+    final controller = _controller;
+
+    if (!_automaticPlayerPresentation ||
+        !_playerReveal.waiting ||
+        controller == null) {
+      return;
+    }
+
+    final generation = _playerReveal.generation;
+    if (_runningPlayerReveal == generation) return;
+
+    _runningPlayerReveal = generation;
+
+    unawaited(
+      _waitForPlayerPresentation(generation, _playerFocusDocument, controller),
+    );
+  }
+
+  Future<void> _waitForPlayerPresentation(
+    int generation,
+    int document,
+    InAppWebViewController controller,
+  ) async {
+    // 最初のDOMができるまで短く待つ。ページ全体の読み込み完了は待たない。
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+
+    while (_currentPlayerReveal(generation, document, controller)) {
+      if (!mounted) return;
+
+      if (ModalRoute.of(context)?.isCurrent != true) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        continue;
+      }
+
+      try {
+        final raw = await controller
+            .evaluateJavascript(
+              source: buildSitePlayerFocusScript(_playerFocusSelector),
+            )
+            .timeout(const Duration(seconds: 2));
+
+        if (!_currentPlayerReveal(generation, document, controller)) return;
+
+        final result = SitePlayerFocusResult.decode(raw);
+
+        if (result.ok && result.focused) {
+          // CSS適用直後だけでなく、少し時間を置いて配置を再確認する。
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+
+          if (!_currentPlayerReveal(generation, document, controller)) return;
+
+          final readinessRaw = await controller
+              .evaluateJavascript(
+                source: buildSitePlayerFocusReadinessScript(
+                  _playerFocusSelector,
+                ),
+              )
+              .timeout(const Duration(seconds: 2));
+
+          if (!_currentPlayerReveal(generation, document, controller)) return;
+
+          final readiness = SitePlayerFocusResult.decode(readinessRaw);
+
+          if (readiness.ok && readiness.focused) {
+            if (!_autoWindowAttempted) {
+              _autoWindowAttempted = true;
+              await _enterPlayerFullscreen();
+
+              if (!_currentPlayerReveal(generation, document, controller)) {
+                return;
+              }
+
+              // ウィンドウの寸法変更後、配置をもう一度確認してから表示する。
+              await Future<void>.delayed(const Duration(milliseconds: 200));
+              continue;
+            }
+
+            _playerRevealDeadline?.cancel();
+
+            setState(() {
+              _playerOnly = true;
+              _playerReveal.reveal(generation);
+            });
+
+            _startPlayerFocusMonitor();
+            return;
+          }
+
+          _lastPlayerRevealMessage = readiness.message;
+
+          if (!shouldRetrySitePlayerFocus(readiness)) {
+            _failPlayerPresentation(generation, readiness.message);
+            return;
+          }
+        } else {
+          _lastPlayerRevealMessage = result.message;
+
+          if (!shouldRetrySitePlayerFocus(result)) {
+            _failPlayerPresentation(generation, result.message);
+            return;
+          }
+        }
+      } catch (_) {
+        if (!_currentPlayerReveal(generation, document, controller)) return;
+
+        // 読み込み途中の一時的なJavaScript実行失敗は通知せず再確認する。
+        _lastPlayerRevealMessage = '時間内にプレーヤーの配置を確認できませんでした。';
+      }
+
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+    }
+  }
+
+  void _failPlayerPresentation(int generation, String message) {
+    if (!mounted || !_playerReveal.isWaiting(generation)) return;
+
+    _playerRevealDeadline?.cancel();
+
+    setState(() {
+      _playerReveal.fail(generation, message);
+      _playerOnly = false;
+    });
+  }
+
+  void _retryPlayerPresentation() {
+    if (!_automaticPlayerPresentation || _controller == null) return;
+
+    _beginPlayerPresentation();
+    _startAutomaticPlayerFocus();
+  }
+
+  void _showFullPlayerPage() {
+    _playerRevealDeadline?.cancel();
+    _playerFocusTimer?.cancel();
+
+    setState(() {
+      _playerReveal.showPage();
+    });
+
+    // 元ページを開き直さず、配置変更だけを復元する。
+    unawaited(_restorePlayerPage());
+  }
+
+  Future<void> _choosePlayerFocus() async {
+    if (_controller == null ||
+        _playerFocusBusy ||
+        !_prepared ||
+        _playerReveal.concealed) {
+      return;
+    }
+
+    final document = _playerFocusDocument;
+    final selector = await showDialog<String>(
+      context: context,
+      builder: (_) =>
+          SitePlayerFocusSelectorDialog(initialSelector: _playerFocusSelector),
+    );
+
+    if (!mounted || selector == null || document != _playerFocusDocument) {
+      return;
+    }
+
+    await _applyPlayerFocus(selector);
+  }
+
+  Future<void> _applyPlayerFocus(String selector) async {
+    final controller = _controller;
+    if (controller == null || _playerFocusBusy || !_prepared) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+
+    final document = _playerFocusDocument;
+    setState(() => _playerFocusBusy = true);
+
+    try {
+      _playerFocusSelector = checkedSitePlayerFocusSelector(selector);
+
+      final raw = await controller
+          .evaluateJavascript(
+            source: buildSitePlayerFocusScript(_playerFocusSelector),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (!mounted ||
+          document != _playerFocusDocument ||
+          !identical(controller, _controller)) {
+        return;
+      }
+
+      final result = SitePlayerFocusResult.decode(raw);
+      setState(() => _playerOnly = result.focused);
+      _notice(result.message);
+
+      if (result.focused) {
+        _startPlayerFocusMonitor();
+      } else {
+        _playerFocusTimer?.cancel();
+      }
+    } catch (_) {
+      _notice(
+        '表示を切り替えられませんでした。'
+        'ページ全体で再生を確認し、プレーヤーのみ表示をお試しください。',
+      );
+    } finally {
+      if (mounted) setState(() => _playerFocusBusy = false);
+    }
+  }
+
+  Future<void> _restorePlayerPage() async {
+    _playerRevealDeadline?.cancel();
+
+    if (mounted) {
+      setState(() => _playerReveal.showPage());
+    }
+
+    final controller = _controller;
+    if (controller == null || _playerFocusBusy) return;
+
+    final document = _playerFocusDocument;
+    setState(() => _playerFocusBusy = true);
+
+    try {
+      final raw = await controller
+          .evaluateJavascript(source: sitePlayerFocusRestoreScript)
+          .timeout(const Duration(seconds: 8));
+
+      if (!mounted ||
+          document != _playerFocusDocument ||
+          !identical(controller, _controller)) {
+        return;
+      }
+
+      final result = SitePlayerFocusResult.decode(raw);
+
+      if (result.ok && !result.focused) {
+        _playerFocusTimer?.cancel();
+        setState(() => _playerOnly = false);
+        _notice('ページ全体の表示に戻しました。');
+      } else {
+        _notice('表示を復元できませんでした。掲載ページを再読み込みしてください。');
+      }
+    } catch (_) {
+      _notice('表示を復元できませんでした。掲載ページを再読み込みしてください。');
+    } finally {
+      if (mounted) setState(() => _playerFocusBusy = false);
+    }
+  }
+
+  void _startPlayerFocusMonitor() {
+    _playerFocusTimer?.cancel();
+    _playerFocusTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_checkPlayerFocus()),
+    );
+  }
+
+  Future<void> _checkPlayerFocus() async {
+    final controller = _controller;
+
+    if (!mounted ||
+        !_playerOnly ||
+        _playerFocusBusy ||
+        _checkingPlayerFocus ||
+        controller == null ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+
+    _checkingPlayerFocus = true;
+    final document = _playerFocusDocument;
+
+    try {
+      final raw = await controller
+          .evaluateJavascript(source: sitePlayerFocusStatusScript)
+          .timeout(const Duration(seconds: 5));
+
+      if (!mounted ||
+          document != _playerFocusDocument ||
+          !identical(controller, _controller)) {
+        return;
+      }
+
+      final result = SitePlayerFocusResult.decode(raw);
+
+      if (!result.focused) {
+        _playerFocusTimer?.cancel();
+
+        setState(() {
+          _playerOnly = false;
+
+          if (_automaticPlayerPresentation &&
+              _playerReveal.phase == SitePlayerRevealPhase.ready) {
+            _playerReveal.block(
+              'プレーヤーの要素が変更されました。'
+              '再試行するか、ページ全体を表示してください。',
+            );
+          }
+        });
+      }
+    } catch (_) {
+      // 表示状態の確認失敗だけで、再読み込みや画面遷移は行わない。
+    } finally {
+      _checkingPlayerFocus = false;
+    }
+  }
+
+  Widget _playerFocusControls() => SafeArea(
+    top: false,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              FilledButton.icon(
+                key: const ValueKey('site-player-focus'),
+                onPressed: _playerFocusBusy || _playerReveal.concealed
+                    ? null
+                    : _choosePlayerFocus,
+                icon: const Icon(Icons.crop_free),
+                label: Text(_playerFocusBusy ? '切り替え中…' : 'プレーヤーのみ表示'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('site-player-restore'),
+                onPressed: _playerFocusBusy ? null : _restorePlayerPage,
+                icon: const Icon(Icons.web),
+                label: const Text('ページ全体に戻す'),
+              ),
+            ],
+          ),
+          if (widget.verifySettings) ...[
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              key: const ValueKey('site-player-verification-complete'),
+              onPressed: _playerOnly && !_playerFocusBusy
+                  ? () => unawaited(_closePlayer(true))
+                  : null,
+              icon: const Icon(Icons.check),
+              label: const Text('映像・音声を確認したので設定画面へ戻る'),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Text(
+            _playerReveal.concealed
+                ? (_playerReveal.waiting
+                      ? 'プレーヤーの出現と配置を確認しています。'
+                      : 'プレーヤーを表示できませんでした。')
+                : _playerOnly
+                ? 'プレーヤー領域を表示中。再生操作はサイト側の機能を使います。'
+                : 'ページ全体を表示中。再生できることを確認してから切り替えてください。',
+            style: const TextStyle(color: Colors.white60, fontSize: 12),
+          ),
+        ],
+      ),
+    ),
+  );
 
   void _showHelp() {
     showDialog<void>(
@@ -275,200 +940,250 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
   Widget _browser() {
     final policy = _policy!;
 
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        InAppWebView(
-          key: const ValueKey('site-video-browser-webview'),
-          webViewEnvironment: _environment,
-          initialUrlRequest: URLRequest(url: WebUri(policy.initial.toString())),
-          initialSettings: InAppWebViewSettings(
-            javaScriptEnabled: true,
-            useShouldOverrideUrlLoading: true,
-            mediaPlaybackRequiresUserGesture: true,
-            allowsInlineMediaPlayback: true,
-            javaScriptCanOpenWindowsAutomatically: false,
-            supportMultipleWindows: true,
-            allowFileAccessFromFileURLs: false,
-            allowUniversalAccessFromFileURLs: false,
-            useOnDownloadStart: true,
-            incognito: true,
-          ),
-          onWebViewCreated: (controller) {
-            _controller = controller;
-            // 外部ページ用の独自JavaScriptハンドラーは登録しない。
-          },
-          shouldOverrideUrlLoading: (controller, action) async {
-            final value = action.request.url?.toString();
-            if (value == null) return NavigationActionPolicy.CANCEL;
+    return SitePlayerPresentation(
+      concealed: _playerReveal.concealed,
+      waiting: _playerReveal.waiting,
+      message: _playerReveal.message,
+      onRetry: _retryPlayerPresentation,
+      onShowPage: _showFullPlayerPage,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          InAppWebView(
+            key: const ValueKey('site-video-browser-webview'),
+            webViewEnvironment: _environment,
+            initialUrlRequest: URLRequest(
+              url: WebUri(policy.initial.toString()),
+            ),
+            initialSettings: InAppWebViewSettings(
+              javaScriptEnabled: true,
+              useShouldOverrideUrlLoading: true,
+              mediaPlaybackRequiresUserGesture: true,
+              allowsInlineMediaPlayback: true,
+              javaScriptCanOpenWindowsAutomatically: false,
+              supportMultipleWindows: true,
+              allowFileAccessFromFileURLs: false,
+              allowUniversalAccessFromFileURLs: false,
+              useOnDownloadStart: true,
+              incognito: true,
+            ),
+            onWebViewCreated: (controller) {
+              _controller = controller;
+              _startAutomaticPlayerFocus();
+              // 外部ページ用の独自JavaScriptハンドラーは登録しない。
+            },
+            shouldOverrideUrlLoading: (controller, action) async {
+              final value = action.request.url?.toString();
+              if (value == null) return NavigationActionPolicy.CANCEL;
 
-            if (action.isForMainFrame) {
-              if (!policy.allowsMainFrame(value)) {
-                if (_blockedMainFrameUrls.length >= 32) {
-                  _blockedMainFrameUrls.clear();
+              if (action.isForMainFrame) {
+                if (!policy.allowsMainFrame(value)) {
+                  if (_blockedMainFrameUrls.length >= 32) {
+                    _blockedMainFrameUrls.clear();
+                  }
+                  _blockedMainFrameUrls.add(value);
+                  debugPrint('[site-video-browser] main navigation blocked');
+                  return NavigationActionPolicy.CANCEL;
                 }
-                _blockedMainFrameUrls.add(value);
-                debugPrint('[site-video-browser] main navigation blocked');
+              } else if (!policy.allowsSubframe(value)) {
                 return NavigationActionPolicy.CANCEL;
               }
-            } else if (!policy.allowsSubframe(value)) {
-              return NavigationActionPolicy.CANCEL;
-            }
 
-            return NavigationActionPolicy.ALLOW;
-          },
-          onCreateWindow: (controller, action) async {
-            if (!_popupNoticeShown) {
-              _popupNoticeShown = true;
-              debugPrint('[site-video-browser] popup blocked');
-            }
-            return false;
-          },
-          onPermissionRequest: (controller, request) async =>
-              PermissionResponse(
-                resources: request.resources,
-                action: PermissionResponseAction.DENY,
-              ),
-          onDownloadStartRequest: (controller, request) async {
-            _notice('この画面からのファイル保存には対応していません。');
-          },
-          onLoadStart: (controller, url) {
-            if (!mounted) return;
-            setState(() {
-              _progress = 0;
-              _mainDocumentLoaded = false;
-              _error = null;
-            });
-          },
-          onLoadStop: (controller, url) async {
-            if (!mounted || url == null) return;
-            if (policy.allowsMainFrame(url.toString()) && _error == null) {
-              _mainDocumentLoaded = true;
-            }
-          },
-          onProgressChanged: (controller, progress) {
-            if (mounted) setState(() => _progress = progress);
-          },
-          onReceivedError: (controller, request, error) {
-            if (!mounted) return;
+              return NavigationActionPolicy.ALLOW;
+            },
+            onCreateWindow: (controller, action) async {
+              if (!_popupNoticeShown) {
+                _popupNoticeShown = true;
+                debugPrint('[site-video-browser] popup blocked');
+              }
+              return false;
+            },
+            onPermissionRequest: (controller, request) async =>
+                PermissionResponse(
+                  resources: request.resources,
+                  action: PermissionResponseAction.DENY,
+                ),
+            onDownloadStartRequest: (controller, request) async {
+              _notice('この画面からのファイル保存には対応していません。');
+            },
+            onLoadStart: (controller, url) {
+              if (!mounted) return;
 
-            final requestUrl = request.url.toString();
-            final blocked = _blockedMainFrameUrls.remove(requestUrl);
-            final show = showSiteVideoBrowserLoadError(
-              mainFrame: request.isForMainFrame == true,
-              connectionAborted:
-                  error.type == WebResourceErrorType.CONNECTION_ABORTED,
-              pageLoaded: _mainDocumentLoaded,
-              explicitlyBlocked: blocked,
-            );
+              _playerFocusDocument++;
+              _playerFocusTimer?.cancel();
 
-            if (!show) {
-              debugPrint(
-                '[site-video-browser] non-fatal load event: '
-                '${error.type} ${error.description}',
-              );
-              return;
-            }
-
-            setState(() {
-              _error = 'ページを読み込めませんでした：${error.description}';
-            });
-          },
-          onReceivedHttpError: (controller, request, response) {
-            if (request.isForMainFrame == true && mounted) {
               setState(() {
-                _error =
-                    '掲載ページの取得に失敗しました：'
-                    'HTTP ${response.statusCode}';
+                _playerOnly = false;
+                _progress = 0;
+                _mainDocumentLoaded = false;
+                _error = null;
               });
-            }
-          },
-          onEnterFullscreen: (controller) {
-            if (mounted) setState(() => _fullscreen = true);
-          },
-          onExitFullscreen: (controller) {
-            if (mounted) setState(() => _fullscreen = false);
-          },
-        ),
-        if (_progress < 100)
-          Align(
-            alignment: Alignment.topCenter,
-            child: LinearProgressIndicator(value: _progress / 100),
+
+              _beginPlayerPresentation();
+              _startAutomaticPlayerFocus();
+            },
+            onLoadStop: (controller, url) async {
+              if (!mounted || url == null) return;
+              if (policy.allowsMainFrame(url.toString()) && _error == null) {
+                _mainDocumentLoaded = true;
+
+                if (_automaticPlayerPresentation) {
+                  _startAutomaticPlayerFocus();
+                } else {
+                  final selector = widget.playerSelector;
+                  if (selector != null && !_playerOnly && !_playerFocusBusy) {
+                    await _applyPlayerFocus(selector);
+                  }
+                }
+              }
+            },
+            onProgressChanged: (controller, progress) {
+              if (mounted) setState(() => _progress = progress);
+            },
+            onReceivedError: (controller, request, error) {
+              if (!mounted) return;
+
+              final requestUrl = request.url.toString();
+              final blocked = _blockedMainFrameUrls.remove(requestUrl);
+              final show = showSiteVideoBrowserLoadError(
+                mainFrame: request.isForMainFrame == true,
+                connectionAborted:
+                    error.type == WebResourceErrorType.CONNECTION_ABORTED,
+                pageLoaded: _mainDocumentLoaded,
+                explicitlyBlocked: blocked,
+              );
+
+              if (!show) {
+                debugPrint(
+                  '[site-video-browser] non-fatal load event: '
+                  '${error.type} ${error.description}',
+                );
+                return;
+              }
+
+              setState(() {
+                _error = 'ページを読み込めませんでした：${error.description}';
+              });
+            },
+            onReceivedHttpError: (controller, request, response) {
+              if (request.isForMainFrame == true && mounted) {
+                setState(() {
+                  _error =
+                      '掲載ページの取得に失敗しました：'
+                      'HTTP ${response.statusCode}';
+                });
+              }
+            },
+            onEnterFullscreen: (controller) {
+              if (mounted) setState(() => _fullscreen = true);
+            },
+            onExitFullscreen: (controller) {
+              if (mounted) setState(() => _fullscreen = false);
+            },
           ),
-        if (_error != null)
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: Material(
-              color: Colors.black87,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _error!,
-                        style: const TextStyle(color: Colors.orangeAccent),
+          if (_progress < 100 && !_playerOnly)
+            Align(
+              alignment: Alignment.topCenter,
+              child: LinearProgressIndicator(value: _progress / 100),
+            ),
+          if (_error != null)
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: Material(
+                color: Colors.black87,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: const TextStyle(color: Colors.orangeAccent),
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      tooltip: '案内を閉じる',
-                      onPressed: () => setState(() => _error = null),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
+                      IconButton(
+                        tooltip: '案内を閉じる',
+                        onPressed: () => setState(() => _error = null),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.black,
-    appBar: _fullscreen
-        ? null
-        : AppBar(
-            title: Text(
-              'サイト再生：${widget.title}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            actions: [
-              if (_prepared) ...[
-                IconButton(
-                  tooltip: 'ページ内で戻る',
-                  onPressed: _backInPage,
-                  icon: const Icon(Icons.arrow_back),
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handlePlayerKey);
+    unawaited(_restoreWindowAfterDispose());
+    _playerRevealDeadline?.cancel();
+    _playerReveal.showPage();
+    _playerFocusDocument++;
+    _playerFocusTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final autoStarting =
+        _automaticPlayerPresentation && !_prepared && _error == null;
+
+    final content = _prepared
+        ? _browser()
+        : autoStarting
+        ? const Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(strokeWidth: 2),
                 ),
-                IconButton(
-                  tooltip: 'この話の掲載ページへ戻る',
-                  onPressed: _home,
-                  icon: const Icon(Icons.home_outlined),
-                ),
-                IconButton(
-                  tooltip: '再読み込み',
-                  onPressed: _reload,
-                  icon: const Icon(Icons.refresh),
-                ),
+                SizedBox(height: 16),
+                Text('プレーヤーを準備しています…'),
               ],
-              IconButton(
-                tooltip: '掲載ページのURLをコピー',
-                onPressed: _policy == null ? null : _copyUrl,
-                icon: const Icon(Icons.copy),
-              ),
-              IconButton(
-                tooltip: 'この再生方式について',
-                onPressed: _showHelp,
-                icon: const Icon(Icons.info_outline),
-              ),
+            ),
+          )
+        : _consent();
+
+    return PopScope<Object?>(
+      canPop: _allowClose,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) unawaited(_closePlayer());
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: SitePlayerChrome(
+          immersive: _immersivePlayer,
+          pinned: _menuOpen || _playerFocusBusy || _windowChanging,
+          // player-controls-top-only-v1
+          top: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _playerToolbar(),
+              if (_prepared)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * 0.55,
+                  ),
+                  child: SingleChildScrollView(
+                    child: Material(
+                      color: Colors.black87,
+                      child: _playerFocusControls(),
+                    ),
+                  ),
+                ),
             ],
           ),
-    body: SafeArea(
-      top: !_fullscreen,
-      bottom: !_fullscreen,
-      child: _prepared ? _browser() : _consent(),
-    ),
-  );
+          bottom: const SizedBox.shrink(),
+          child: content,
+        ),
+      ),
+    );
+  }
 }

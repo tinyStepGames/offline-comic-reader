@@ -46,7 +46,7 @@ List<RuleBrowseItem> singleWorkReaderItems({
 }
 
 class ChapterlessWorkClient {
-  ChapterlessWorkClient({RulePageFetcher? fetcher}) : _fetcher = fetcher;
+  ChapterlessWorkClient({this._fetcher});
 
   final RulePageFetcher? _fetcher;
   final HtmlProbeClient _client = HtmlProbeClient();

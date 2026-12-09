@@ -2,20 +2,31 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
 import 'editor_unsaved_changes.dart';
+import 'js_video_test_page.dart';
+import 'services/site_player_focus.dart';
 import 'services/site_reading_settings.dart';
 import 'services/site_rule_store.dart';
 import 'services/video_source.dart';
+import 'site_video_browser_page.dart';
 import 'video_playback_page.dart';
+
+typedef SitePlayerPreviewBuilder =
+    Widget Function(String pageUrl, String playerSelector);
 
 class VideoSourceEditorPage extends StatefulWidget {
   const VideoSourceEditorPage({
     super.key,
     required this.repository,
     required this.site,
+    this.sitePlayerPreviewBuilder,
   });
 
   final SiteRuleStore repository;
   final SavedSiteRule site;
+
+  /// テスト等でプラットフォームWebViewを置き換えるための入口。
+  /// trueで戻った場合のみ、利用者が確認したものとして扱う。
+  final SitePlayerPreviewBuilder? sitePlayerPreviewBuilder;
 
   @override
   State<VideoSourceEditorPage> createState() => _VideoSourceEditorPageState();
@@ -27,14 +38,25 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
   late final TextEditingController _origins;
   late final TextEditingController _selector;
   late final TextEditingController _attribute;
+  late final TextEditingController _playerSelector;
 
   final _client = VideoSourceClient();
   VideoUrlSource _source = VideoUrlSource.jsonLd;
+  VideoPlaybackMode _playbackMode = VideoPlaybackMode.direct;
   CancelToken? _cancel;
   VideoExtractionResult? _result;
   bool _busy = false;
   bool _previewVisited = false;
-  String _status = '動画を掲載している話ページのURLを指定してください。';
+  bool _sitePlayerVerified = false;
+  String _status = '再生方法を選び、動画掲載ページを指定してください。';
+
+  bool get _sitePlayer => _playbackMode == VideoPlaybackMode.sitePlayer;
+
+  bool get _canSave =>
+      !_busy &&
+      (_sitePlayer
+          ? _sitePlayerVerified
+          : _result?.hasSingleUrl == true && _previewVisited);
 
   @override
   bool get editorBusy => _busy;
@@ -45,6 +67,7 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
     _origins,
     _selector,
     _attribute,
+    _playerSelector,
   ];
 
   @override
@@ -54,6 +77,8 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
     'source': _source.name,
     'selector': _selector.text,
     'attribute': _attribute.text,
+    'playbackMode': _playbackMode.name,
+    'playerSelector': _playerSelector.text,
   });
 
   @override
@@ -69,32 +94,49 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
     );
     _selector = TextEditingController(text: saved?.selector ?? 'video, source');
     _attribute = TextEditingController(text: saved?.attribute ?? 'src');
+    _playerSelector = TextEditingController(
+      text: saved?.playerSelector ?? 'iframe[data-litespeed-src]',
+    );
     _source = saved?.source ?? VideoUrlSource.jsonLd;
+    _playbackMode = saved?.playbackMode ?? VideoPlaybackMode.direct;
   }
 
-  VideoSourceSettings _settings() => VideoSourceSettings(
-    pageUrl: _url.text.trim(),
-    source: _source,
-    selector: _selector.text.trim(),
-    attribute: _attribute.text.trim(),
-    allowedOrigins: List<String>.unmodifiable(
-      _origins.text
-          .split(RegExp(r'[\r\n,]+'))
-          .map((value) => value.trim())
-          .where((value) => value.isNotEmpty),
-    ),
-  );
+  VideoSourceSettings _settings() {
+    if (_sitePlayer) {
+      return VideoSourceSettings(
+        pageUrl: _url.text.trim(),
+        playbackMode: VideoPlaybackMode.sitePlayer,
+        playerSelector: checkedSitePlayerFocusSelector(_playerSelector.text),
+      );
+    }
+
+    return VideoSourceSettings(
+      pageUrl: _url.text.trim(),
+      source: _source,
+      selector: _selector.text.trim(),
+      attribute: _attribute.text.trim(),
+      allowedOrigins: List<String>.unmodifiable(
+        _origins.text
+            .split(RegExp(r'[\r\n,]+'))
+            .map((value) => value.trim())
+            .where((value) => value.isNotEmpty),
+      ),
+    );
+  }
 
   void _invalidate() {
     setState(() {
       _result = null;
       _previewVisited = false;
-      _status = '設定を変更しました。動画URLを抽出し直してください。';
+      _sitePlayerVerified = false;
+      _status = _sitePlayer
+          ? '設定を変更しました。ページを開いて再確認してください。'
+          : '設定を変更しました。動画URLを抽出し直してください。';
     });
   }
 
   Future<void> _extract() async {
-    if (_busy) return;
+    if (_busy || _sitePlayer) return;
     FocusScope.of(context).unfocus();
 
     final token = CancelToken();
@@ -129,7 +171,6 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
       });
     } catch (error) {
       if (!mounted) return;
-
       setState(() {
         _status = token.isCancelled ? '取得を中止しました。' : '動画URLを取得できませんでした：$error';
       });
@@ -139,12 +180,39 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
     }
   }
 
+  Future<void> _javascriptTest() async {
+    if (_busy || _sitePlayer) return;
+    FocusScope.of(context).unfocus();
+
+    try {
+      final settings = _settings();
+      settings.validateFor(
+        widget.site.rules.values.map((rule) => rule.pageUrl),
+      );
+      setState(() => _busy = true);
+
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => JsVideoTestPage(
+            url: settings.pageUrl,
+            allowedOrigins: settings.allowedOrigins,
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        setState(() => _status = 'JavaScript取得テストを開けませんでした：$error');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _preview() async {
     final result = _result;
-    if (_busy || result == null || !result.hasSingleUrl) return;
+    if (_busy || _sitePlayer || result == null || !result.hasSingleUrl) return;
 
     setState(() => _busy = true);
-
     try {
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
@@ -153,30 +221,88 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
       );
 
       if (!mounted) return;
-
       setState(() {
         _previewVisited = true;
-        _status =
-            '再生テストから戻りました。'
-            '映像・音声が正常だった場合だけ設定を保存してください。';
+        _status = '再生テストから戻りました。映像・音声が正常だった場合だけ保存してください。';
       });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  Future<void> _previewSitePlayer() async {
+    if (_busy || !_sitePlayer) return;
+    FocusScope.of(context).unfocus();
+
+    try {
+      final settings = _settings();
+      settings.validateFor(
+        widget.site.rules.values.map((rule) => rule.pageUrl),
+      );
+
+      setState(() {
+        _busy = true;
+        _sitePlayerVerified = false;
+      });
+
+      final customBuilder = widget.sitePlayerPreviewBuilder;
+      final confirmed = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => customBuilder != null
+              ? customBuilder(settings.pageUrl, settings.playerSelector)
+              : SiteVideoBrowserPage(
+                  url: settings.pageUrl,
+                  title: 'サイトプレーヤーの設定確認',
+                  playerSelector: settings.playerSelector,
+                  verifySettings: true,
+                ),
+        ),
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _sitePlayerVerified = confirmed == true;
+        _status = _sitePlayerVerified
+            ? 'プレーヤーの確認が完了しました。設定をサイトに保存できます。'
+            : 'まだ確認は完了していません。'
+                  'プレーヤーのみ表示で再生を確認し、確認完了ボタンを押してください。';
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _sitePlayerVerified = false;
+          _status = 'サイトプレーヤーを開けませんでした：$error';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _save() async {
-    if (_busy || _result?.hasSingleUrl != true || !_previewVisited) return;
+    if (!_canSave) return;
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('動画設定を保存'),
-        content: const Text(
-          '映像・音声・シークを確認できましたか？\n\n'
-          '保存するのは取得方法・サンプルURL・許可元などの設定だけです。'
-          '動画本体・Cookieは保存しません。\n\n'
-          '保存すると、このサイトでは画像より動画再生を優先します。',
+        content: SingleChildScrollView(
+          child: Text(
+            _sitePlayer
+                ? 'サイト内プレーヤーで映像・音声・シークを確認できましたか？\n\n'
+                      '保存するのは掲載ページのサンプルURL・再生方式・'
+                      'プレーヤーのCSSセレクターだけです。\n'
+                      '通常閲覧では選択した話の元ページを開き、'
+                      'そのページ内のプレーヤーを表示します。\n\n'
+                      '動画本体・抽出済み動画URL・Cookieは共有設定に保存しません。'
+                      'アプリ側の動画保存・再生位置保存は行いません。\n\n'
+                      '保存すると、このサイトでは画像より動画再生を優先します。'
+                : '映像・音声・シークを確認できましたか？\n\n'
+                      '保存するのは取得方法・サンプルURL・許可元などの設定だけです。'
+                      '動画本体・Cookieは保存しません。\n\n'
+                      '保存すると、このサイトでは画像より動画再生を優先します。',
+          ),
         ),
         actions: [
           TextButton(
@@ -184,6 +310,7 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
             child: const Text('戻る'),
           ),
           FilledButton(
+            key: const ValueKey('video-settings-confirm-save'),
             onPressed: () => Navigator.pop(dialogContext, true),
             child: const Text('確認したので保存'),
           ),
@@ -212,9 +339,7 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
       markEditorSaved();
       Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) {
-        setState(() => _status = '保存できませんでした：$error');
-      }
+      if (mounted) setState(() => _status = '保存できませんでした：$error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -258,9 +383,7 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
       markEditorSaved();
       Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) {
-        setState(() => _status = '削除できませんでした：$error');
-      }
+      if (mounted) setState(() => _status = '削除できませんでした：$error');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -274,6 +397,7 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
     _origins.dispose();
     _selector.dispose();
     _attribute.dispose();
+    _playerSelector.dispose();
     super.dispose();
   }
 
@@ -289,19 +413,52 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
         title: const Text('動画設定・再生テスト'),
       ),
       body: ListView(
+        key: const ValueKey('video-settings-list'),
         padding: const EdgeInsets.all(16),
         children: [
           Text('保存先：${widget.site.name}'),
-          const SizedBox(height: 8),
-          const Text(
-            '通常HTMLからの動画URL抽出と再生を確認します。\n'
-            '動画設定を保存したサイトでは動画を優先します。'
-            '一覧・詳細・履歴から動画を開けます。\n'
-            '表示後HTML・iframe内の探索・動画保存・DRMには対応しません。',
-            style: TextStyle(color: Colors.white60),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<VideoPlaybackMode>(
+            key: const ValueKey('video-playback-mode'),
+            initialValue: _playbackMode,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: '動画の再生方法',
+              border: OutlineInputBorder(),
+            ),
+            items: const [
+              DropdownMenuItem(
+                value: VideoPlaybackMode.direct,
+                child: Text('動画URLで直接再生'),
+              ),
+              DropdownMenuItem(
+                value: VideoPlaybackMode.sitePlayer,
+                child: Text('サイト内プレーヤーで再生'),
+              ),
+            ],
+            onChanged: _busy
+                ? null
+                : (value) {
+                    if (value == null) return;
+                    _playbackMode = value;
+                    _invalidate();
+                  },
+          ),
+          const SizedBox(height: 12),
+          Text(
+            _sitePlayer
+                ? '動画URLの抽出は不要です。\n'
+                      '元の掲載ページを開いたまま、指定したiframeまたはvideoを表示します。'
+                      '対象が1件のときだけプレーヤー表示に切り替えます。\n'
+                      '再生サーバーの選択などが必要な場合は、ページ全体に戻して操作できます。'
+                : '通常HTMLから動画URLを抽出してアプリのプレーヤーで再生します。\n'
+                      'iframe内の動画など、直接再生できない場合は'
+                      '「サイト内プレーヤーで再生」を選んでください。',
+            style: const TextStyle(color: Colors.white60),
           ),
           const SizedBox(height: 16),
           TextField(
+            key: const ValueKey('video-page-url'),
             controller: _url,
             enabled: !_busy,
             autocorrect: false,
@@ -314,117 +471,152 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
             onChanged: (_) => _invalidate(),
           ),
           const SizedBox(height: 12),
-          DropdownButtonFormField<VideoUrlSource>(
-            initialValue: _source,
-            isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: '動画URLの取得元',
-              border: OutlineInputBorder(),
-            ),
-            items: const [
-              DropdownMenuItem(
-                value: VideoUrlSource.jsonLd,
-                child: Text('構造化データ：VideoObject.contentUrl'),
+          if (_sitePlayer) ...[
+            TextField(
+              key: const ValueKey('video-player-selector'),
+              controller: _playerSelector,
+              enabled: !_busy,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(
+                labelText: 'プレーヤーのCSSセレクター',
+                hintText: 'iframe[data-litespeed-src]',
+                helperText: '掲載ページ上のiframeまたはvideo要素を1件指定します。',
+                helperMaxLines: 3,
+                border: OutlineInputBorder(),
               ),
-              DropdownMenuItem(
-                value: VideoUrlSource.attribute,
-                child: Text('HTML要素の属性：video / source等'),
+              onChanged: (_) => _invalidate(),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              '別ページやiframeのURLへ直接移動する方式ではありません。\n'
+              '掲載ページ・埋め込み先のJavaScriptや通信は継続します。'
+              'iframe以外の通信をすべて止める機能ではありません。\n'
+              '再生・倍速・シークはサイト側の操作を使用します。'
+              'アプリ側のダウンロード・再生位置保存は行いません。',
+              style: TextStyle(fontSize: 12, color: Colors.white60),
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              key: const ValueKey('video-site-player-preview'),
+              onPressed: _busy ? null : _previewSitePlayer,
+              icon: const Icon(Icons.public),
+              label: const Text('ページを開いて確認'),
+            ),
+          ] else ...[
+            DropdownButtonFormField<VideoUrlSource>(
+              initialValue: _source,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: '動画URLの取得元',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: VideoUrlSource.jsonLd,
+                  child: Text('構造化データ：VideoObject.contentUrl'),
+                ),
+                DropdownMenuItem(
+                  value: VideoUrlSource.attribute,
+                  child: Text('HTML要素の属性：video / source等'),
+                ),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (value) {
+                      if (value == null) return;
+                      _source = value;
+                      _invalidate();
+                    },
+            ),
+            if (_source == VideoUrlSource.attribute) ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: _selector,
+                enabled: !_busy,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: '動画要素のCSSセレクター',
+                  border: OutlineInputBorder(),
+                ),
+                onChanged: (_) => _invalidate(),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _attribute,
+                enabled: !_busy,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: '動画URLの属性',
+                  hintText: 'src',
+                  border: OutlineInputBorder(),
+                ),
+                onChanged: (_) => _invalidate(),
               ),
             ],
-            onChanged: _busy
-                ? null
-                : (value) {
-                    if (value == null) return;
-                    _source = value;
-                    _invalidate();
-                  },
-          ),
-          if (_source == VideoUrlSource.attribute) ...[
             const SizedBox(height: 12),
             TextField(
-              controller: _selector,
+              controller: _origins,
               enabled: !_busy,
+              minLines: 2,
+              maxLines: 5,
               autocorrect: false,
               enableSuggestions: false,
               decoration: const InputDecoration(
-                labelText: '動画要素のCSSセレクター',
+                labelText: '最初の動画URLの許可元',
+                hintText: 'https://media.example.com',
+                helperText: 'https://ホスト名 を1行1件で指定します。',
+                helperMaxLines: 3,
                 border: OutlineInputBorder(),
               ),
               onChanged: (_) => _invalidate(),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _attribute,
-              enabled: !_busy,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: const InputDecoration(
-                labelText: '動画URLの属性',
-                hintText: 'src',
-                border: OutlineInputBorder(),
-              ),
-              onChanged: (_) => _invalidate(),
+            const SizedBox(height: 8),
+            const Text(
+              '許可元は最初に抽出した動画URLの確認に使います。'
+              'HLS内部のプレイリスト・映像断片・転送等は再生ライブラリが通信します。\n'
+              'Cookie・認証ヘッダーは引き継ぎません。',
+              style: TextStyle(fontSize: 12, color: Colors.white60),
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.icon(
+                  onPressed: _busy ? null : _extract,
+                  icon: const Icon(Icons.search),
+                  label: const Text('動画URLを抽出'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: !_busy && result?.hasSingleUrl == true
+                      ? _preview
+                      : null,
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('再生テスト'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _javascriptTest,
+                  icon: const Icon(Icons.code),
+                  label: const Text('JavaScript取得テスト'),
+                ),
+                if (_cancel != null)
+                  TextButton(
+                    onPressed: () => _cancel?.cancel('利用者が中止'),
+                    child: const Text('取得を中止'),
+                  ),
+              ],
             ),
           ],
-          const SizedBox(height: 12),
-          TextField(
-            controller: _origins,
-            enabled: !_busy,
-            minLines: 2,
-            maxLines: 5,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: const InputDecoration(
-              labelText: '最初の動画URLの許可元',
-              hintText: 'https://rumble.com',
-              helperText:
-                  'https://ホスト名 を1行1件で指定します。'
-                  'ワイルドカードは使えません。',
-              helperMaxLines: 3,
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (_) => _invalidate(),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            '許可元は最初に抽出した動画URLの確認に使います。'
-            'HLS内部の別プレイリスト・映像断片・転送等は、'
-            '再生ライブラリが通信します。\n'
-            'Cookie・認証ヘッダーは引き継ぎません。'
-            'アクセス条件のある配信は再生できない場合があります。',
-            style: TextStyle(fontSize: 12, color: Colors.white60),
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              FilledButton.icon(
-                onPressed: _busy ? null : _extract,
-                icon: const Icon(Icons.search),
-                label: const Text('動画URLを抽出'),
-              ),
-              OutlinedButton.icon(
-                onPressed: !_busy && result?.hasSingleUrl == true
-                    ? _preview
-                    : null,
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('再生テスト'),
-              ),
-              if (_cancel != null)
-                TextButton(
-                  onPressed: () => _cancel?.cancel('利用者が中止'),
-                  child: const Text('取得を中止'),
-                ),
-            ],
-          ),
           if (_busy) ...[
             const SizedBox(height: 12),
             const LinearProgressIndicator(),
           ],
           const SizedBox(height: 12),
           SelectableText(_status),
-          if (result != null) ...[
+          if (!_sitePlayer && result != null) ...[
             const SizedBox(height: 12),
             Text('抽出した動画URL：${result.urls.length}件'),
             for (final url in result.urls)
@@ -443,9 +635,8 @@ class _VideoSourceEditorPageState extends State<VideoSourceEditorPage>
           ],
           const SizedBox(height: 20),
           FilledButton.icon(
-            onPressed: !_busy && result?.hasSingleUrl == true && _previewVisited
-                ? _save
-                : null,
+            key: const ValueKey('video-settings-save'),
+            onPressed: _canSave ? _save : null,
             icon: const Icon(Icons.save_outlined),
             label: const Text('確認した動画設定をサイトに保存'),
           ),

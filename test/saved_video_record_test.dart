@@ -2,9 +2,9 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/services/saved_video_record.dart';
-import '../lib/services/video_download_engine.dart';
-import '../lib/services/video_progress.dart';
+import 'package:offline_comic_reader/services/saved_video_record.dart';
+import 'package:offline_comic_reader/services/video_download_engine.dart';
+import 'package:offline_comic_reader/services/video_progress.dart';
 
 const siteId = 'abcdefghijklmnopqrstuv';
 

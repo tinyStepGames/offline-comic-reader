@@ -106,3 +106,9 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+# Project-local Windows embedded-video script experiment.
+dependency_overrides:
+  super_native_extensions:
+    path: third_party/super_native_extensions
+  flutter_inappwebview_windows:
+    path: third_party/flutter_inappwebview_windows

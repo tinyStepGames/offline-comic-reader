@@ -269,7 +269,7 @@ class _SavedVideoPlayerPageState extends State<SavedVideoPlayerPage>
     try {
       await _save();
     } catch (error) {
-      if (_alive && !_warningShown) {
+      if (mounted && !_closing && !_warningShown) {
         _warningShown = true;
         ScaffoldMessenger.of(
           context,

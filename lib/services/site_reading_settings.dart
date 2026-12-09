@@ -113,7 +113,7 @@ class SiteReadingSettings {
   }
 
   Map<String, dynamic> toJson() => {
-    'version': video == null ? 1 : 2,
+    'version': video == null ? 1 : (video!.usesSitePlayer ? 3 : 2),
     'mode': mode.name,
     if (video != null) 'video': video!.toJson(),
     if (detailsRule != null) 'detailsRule': detailsRule!.toJson(),
@@ -121,7 +121,7 @@ class SiteReadingSettings {
   };
 
   factory SiteReadingSettings.fromJson(Map<String, dynamic> data) {
-    if ((data['version'] != 1 && data['version'] != 2) ||
+    if (!const [1, 2, 3].contains(data['version']) ||
         data['mode'] is! String ||
         data.keys.any(
           (key) => !const {
@@ -136,7 +136,7 @@ class SiteReadingSettings {
     }
 
     if (data['video'] != null &&
-        (data['version'] != 2 || data['video'] is! Map)) {
+        (!const [2, 3].contains(data['version']) || data['video'] is! Map)) {
       throw const FormatException('動画設定には開き方設定バージョン2が必要です');
     }
 
@@ -166,6 +166,10 @@ class SiteReadingSettings {
               Map<String, dynamic>.from(data['readLink'] as Map),
             ),
     );
+
+    if (settings.video?.usesSitePlayer == true && data['version'] != 3) {
+      throw const FormatException('サイトプレーヤーには開き方設定バージョン3が必要です');
+    }
 
     settings.validate();
     return settings;

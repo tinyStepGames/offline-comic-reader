@@ -111,6 +111,10 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
   bool _openingSiteBrowser = false;
   int? _siteBrowserTarget;
 
+  // site-player-inline-route-v1
+  // サイト方式では別ルートを積まず、この画面の内容として表示する。
+  Widget? _sitePlayerPage;
+
   @override
   void initState() {
     super.initState();
@@ -310,6 +314,16 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
       return;
     }
 
+    if (widget.site.readingSettings?.video?.usesSitePlayer == true) {
+      setState(() {
+        _index = target;
+        _siteBrowserTarget = target;
+        _error = null;
+      });
+      await _openSitePlayer();
+      return;
+    }
+
     final token = CancelToken();
     _cancel = token;
     final generation = ++_generation;
@@ -488,7 +502,13 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
     final target = _siteBrowserTarget ?? _index;
     final chapter = widget.chapters[target];
     final url = chapter.url;
-    if (url == null) return;
+
+    if (url == null) {
+      if (widget.site.readingSettings?.video?.usesSitePlayer == true) {
+        setState(() => _error = '選択した話のURLがありません。');
+      }
+      return;
+    }
 
     setState(() => _openingSiteBrowser = true);
 
@@ -517,16 +537,45 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
 
       if (!mounted || _leaving) return;
 
+      if (settings.usesSitePlayer && session == null) {
+        setState(() {
+          _index = target;
+          _error = null;
+          _sitePlayerPage = SiteVideoBrowserPage(
+            key: ValueKey('rule-site-player-$target'),
+            url: page.toString(),
+            title: chapter.title,
+            playerSelector: settings.playerSelector,
+          );
+        });
+        return;
+      }
+
+      // 直接再生からのフォールバックは、元の再生画面へ戻れるよう維持。
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) =>
-              SiteVideoBrowserPage(url: page.toString(), title: chapter.title),
+          builder: (_) => SiteVideoBrowserPage(
+            url: page.toString(),
+            title: chapter.title,
+            playerSelector: settings.usesSitePlayer
+                ? settings.playerSelector
+                : null,
+          ),
         ),
       );
 
       // 戻ったときに通常プレーヤーを勝手に再生しない。
     } catch (error) {
-      _notice('サイトプレーヤーを開けませんでした：$error');
+      final message = 'サイトプレーヤーを開けませんでした：$error';
+
+      if (mounted &&
+          !_leaving &&
+          widget.site.readingSettings?.video?.usesSitePlayer == true &&
+          _session == null) {
+        setState(() => _error = message);
+      }
+
+      _notice(message);
     } finally {
       if (mounted) setState(() => _openingSiteBrowser = false);
     }
@@ -611,9 +660,40 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
   Widget build(BuildContext context) {
     final session = _session;
     final chapter = widget.chapters[_index];
+    final usesSitePlayer =
+        widget.site.readingSettings?.video?.usesSitePlayer == true;
     final locked = _loading || _changingRate || _leaving || _openingSiteBrowser;
     final siteBrowserUrl = widget.chapters[_siteBrowserTarget ?? _index].url;
     final url = chapter.url;
+
+    final sitePlayerPage = _sitePlayerPage;
+
+    if (sitePlayerPage != null) {
+      // サイトプレーヤー自身が戻る操作と全画面解除を担当する。
+      // このリーダーの中間画面やPopScopeは重ねない。
+      return sitePlayerPage;
+    }
+
+    if (usesSitePlayer && _error == null) {
+      // 初回準備の一瞬も、中間画面の説明やボタンを表示しない。
+      return const Scaffold(
+        backgroundColor: Colors.black,
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(height: 16),
+              Text('プレーヤーを準備しています…'),
+            ],
+          ),
+        ),
+      );
+    }
 
     return PopScope(
       canPop: _allowPop,
@@ -637,7 +717,7 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
                   ? null
                   : _openSitePlayer,
             ),
-            if (url != null)
+            if (url != null && !usesSitePlayer)
               VideoDownloadButton(
                 site: widget.site,
                 workUrl: widget.workUrl ?? url.toString(),
@@ -652,11 +732,12 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
                   }
                 },
               ),
-            VideoSpeedButton(
-              rate: _rate,
-              enabled: !locked && session != null,
-              onChanged: _changeRate,
-            ),
+            if (!usesSitePlayer)
+              VideoSpeedButton(
+                rate: _rate,
+                enabled: !locked && session != null,
+                onChanged: _changeRate,
+              ),
             if (url != null)
               RuleLibraryFavoriteButton(
                 site: widget.site,
@@ -693,15 +774,20 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              _error ?? '動画を開く準備ができました。',
+                              _error ??
+                                  (usesSitePlayer
+                                      ? 'サイト内プレーヤー方式です。\n'
+                                            '下のボタンで、この話の掲載ページを開けます。'
+                                      : '動画を開く準備ができました。'),
                               textAlign: TextAlign.center,
                             ),
                             const SizedBox(height: 16),
-                            FilledButton.icon(
-                              onPressed: locked ? null : () => _load(_index),
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('再試行'),
-                            ),
+                            if (!usesSitePlayer)
+                              FilledButton.icon(
+                                onPressed: locked ? null : () => _load(_index),
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('再試行'),
+                              ),
                             const SizedBox(height: 12),
                             SiteVideoBrowserButton(
                               key: const ValueKey(

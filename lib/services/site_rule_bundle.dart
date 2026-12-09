@@ -29,7 +29,9 @@ class SiteRuleBundle {
 
   Map<String, dynamic> toJson() => {
     'format': format,
-    'version': site.mainTabTitle != SavedSiteRule.defaultMainTabTitle
+    'version': site.readingSettings?.video?.usesSitePlayer == true
+        ? 7
+        : site.mainTabTitle != SavedSiteRule.defaultMainTabTitle
         ? 6
         : site.readingSettings != null
         ? 5
@@ -122,7 +124,7 @@ class SiteRuleBundle {
       final data = Map<String, dynamic>.from(value);
 
       if (data['format'] != format ||
-          !const [1, 2, 3, 4, 5, 6].contains(data['version']) ||
+          !const [1, 2, 3, 4, 5, 6, 7].contains(data['version']) ||
           data.keys.any(
             (key) => !const {
               'format',
@@ -141,26 +143,27 @@ class SiteRuleBundle {
       }
 
       if (data.containsKey('tagNavigation') &&
-          !const [2, 3, 4, 5, 6].contains(data['version'])) {
+          !const [2, 3, 4, 5, 6, 7].contains(data['version'])) {
         throw const FormatException('タグ先設定を含む共有JSONにはバージョン2が必要です');
       }
 
       if (data.containsKey('searchSettings') &&
-          !const [3, 4, 5, 6].contains(data['version'])) {
+          !const [3, 4, 5, 6, 7].contains(data['version'])) {
         throw const FormatException('検索設定を含む共有JSONにはバージョン3が必要です');
       }
 
       if (data.containsKey('browseTabs') &&
-          !const [4, 5, 6].contains(data['version'])) {
+          !const [4, 5, 6, 7].contains(data['version'])) {
         throw const FormatException('タブ設定を含む共有JSONにはバージョン4が必要です');
       }
 
       if (data.containsKey('readingSettings') &&
-          !const [5, 6].contains(data['version'])) {
+          !const [5, 6, 7].contains(data['version'])) {
         throw const FormatException('開き方設定を含む共有JSONにはバージョン5が必要です');
       }
 
-      if (data.containsKey('mainTabTitle') && data['version'] != 6) {
+      if (data.containsKey('mainTabTitle') &&
+          !const [6, 7].contains(data['version'])) {
         throw const FormatException('先頭タブの名前を含む共有JSONにはバージョン6が必要です');
       }
 
@@ -182,6 +185,11 @@ class SiteRuleBundle {
         if (data.containsKey('tagNavigation'))
           'tagNavigation': data['tagNavigation'],
       });
+
+      if (checked.readingSettings?.video?.usesSitePlayer == true &&
+          data['version'] != 7) {
+        throw const FormatException('サイトプレーヤー設定を含む共有JSONにはバージョン7が必要です');
+      }
 
       return SiteRuleBundle._(checked);
     } on FormatException {
