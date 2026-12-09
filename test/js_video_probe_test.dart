@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/services/js_video_probe.dart';
+import 'package:offline_comic_reader/services/js_video_probe.dart';
 
 void main() {
   test('HTTPS public domain is accepted and fragment is removed', () {

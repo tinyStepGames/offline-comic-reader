@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/services/site_player_focus.dart';
-import '../lib/services/site_player_reveal.dart';
+import 'package:offline_comic_reader/services/site_player_focus.dart';
+import 'package:offline_comic_reader/services/site_player_reveal.dart';
 
 void main() {
   test('initial state leaves ordinary page display unchanged', () {

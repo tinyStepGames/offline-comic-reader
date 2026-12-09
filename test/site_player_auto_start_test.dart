@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/site_video_browser_page.dart';
+import 'package:offline_comic_reader/site_video_browser_page.dart';
 
 void main() {
   testWidgets('configured normal viewing starts without the introduction', (

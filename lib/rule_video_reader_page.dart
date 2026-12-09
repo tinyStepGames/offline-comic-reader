@@ -111,6 +111,10 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
   bool _openingSiteBrowser = false;
   int? _siteBrowserTarget;
 
+  // site-player-inline-route-v1
+  // サイト方式では別ルートを積まず、この画面の内容として表示する。
+  Widget? _sitePlayerPage;
+
   @override
   void initState() {
     super.initState();
@@ -498,7 +502,13 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
     final target = _siteBrowserTarget ?? _index;
     final chapter = widget.chapters[target];
     final url = chapter.url;
-    if (url == null) return;
+
+    if (url == null) {
+      if (widget.site.readingSettings?.video?.usesSitePlayer == true) {
+        setState(() => _error = '選択した話のURLがありません。');
+      }
+      return;
+    }
 
     setState(() => _openingSiteBrowser = true);
 
@@ -527,6 +537,21 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
 
       if (!mounted || _leaving) return;
 
+      if (settings.usesSitePlayer && session == null) {
+        setState(() {
+          _index = target;
+          _error = null;
+          _sitePlayerPage = SiteVideoBrowserPage(
+            key: ValueKey('rule-site-player-$target'),
+            url: page.toString(),
+            title: chapter.title,
+            playerSelector: settings.playerSelector,
+          );
+        });
+        return;
+      }
+
+      // 直接再生からのフォールバックは、元の再生画面へ戻れるよう維持。
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => SiteVideoBrowserPage(
@@ -541,7 +566,16 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
 
       // 戻ったときに通常プレーヤーを勝手に再生しない。
     } catch (error) {
-      _notice('サイトプレーヤーを開けませんでした：$error');
+      final message = 'サイトプレーヤーを開けませんでした：$error';
+
+      if (mounted &&
+          !_leaving &&
+          widget.site.readingSettings?.video?.usesSitePlayer == true &&
+          _session == null) {
+        setState(() => _error = message);
+      }
+
+      _notice(message);
     } finally {
       if (mounted) setState(() => _openingSiteBrowser = false);
     }
@@ -631,6 +665,35 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
     final locked = _loading || _changingRate || _leaving || _openingSiteBrowser;
     final siteBrowserUrl = widget.chapters[_siteBrowserTarget ?? _index].url;
     final url = chapter.url;
+
+    final sitePlayerPage = _sitePlayerPage;
+
+    if (sitePlayerPage != null) {
+      // サイトプレーヤー自身が戻る操作と全画面解除を担当する。
+      // このリーダーの中間画面やPopScopeは重ねない。
+      return sitePlayerPage;
+    }
+
+    if (usesSitePlayer && _error == null) {
+      // 初回準備の一瞬も、中間画面の説明やボタンを表示しない。
+      return const Scaffold(
+        backgroundColor: Colors.black,
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(height: 16),
+              Text('プレーヤーを準備しています…'),
+            ],
+          ),
+        ),
+      );
+    }
 
     return PopScope(
       canPop: _allowPop,

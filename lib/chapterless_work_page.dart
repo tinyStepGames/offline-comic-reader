@@ -64,41 +64,27 @@ class ChapterlessReaderPage extends StatelessWidget {
     final chapters = singleWorkReaderItems(item: item, readUrl: readUrl);
     final target = chapters.single.url!;
 
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        RuleOnlineReaderPage(
-          site: site,
-          chapters: chapters,
-          initialIndex: 0,
-          workThumbnail: item.thumbnail,
-          workUrl: workUrl.toString(),
-          workTitle: item.title,
-        ),
-        if (!usesRuleVideo(site))
-          Positioned(
-            top: 8,
-            right: 8,
-            child: SafeArea(
-              child: Material(
-                color: Colors.black87,
-                shape: const CircleBorder(),
-                child: RuleDownloadButton(
-                  site: site,
-                  chapter: ruleSavedChapter(
-                    siteId: site.id,
-                    workUrl: workUrl.toString(),
-                    chapterUrl: target.toString(),
-                    title: item.title,
-                    publishedDateText: item.date,
-                  ),
-                  workTitle: item.title,
-                  renderedFetcher: fetchChapterlessRendered,
-                ),
+    return RuleOnlineReaderPage(
+      site: site,
+      chapters: chapters,
+      initialIndex: 0,
+      workThumbnail: item.thumbnail,
+      workUrl: workUrl.toString(),
+      workTitle: item.title,
+      readerDownloadAction: usesRuleVideo(site)
+          ? null
+          : RuleDownloadButton(
+              site: site,
+              chapter: ruleSavedChapter(
+                siteId: site.id,
+                workUrl: workUrl.toString(),
+                chapterUrl: target.toString(),
+                title: item.title,
+                publishedDateText: item.date,
               ),
+              workTitle: item.title,
+              renderedFetcher: fetchChapterlessRendered,
             ),
-          ),
-      ],
     );
   }
 }

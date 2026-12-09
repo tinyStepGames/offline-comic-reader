@@ -11,11 +11,7 @@ import 'rule_browse_client.dart';
 import 'site_rule_store.dart';
 
 class RuleContentClient {
-  RuleContentClient({
-    RulePageFetcher? fetcher,
-    ChapterImageUrlCache? imageUrlCache,
-  }) : _fetcher = fetcher,
-       _imageUrlCache = imageUrlCache;
+  RuleContentClient({this._fetcher, this._imageUrlCache});
 
   // 未指定ならキャッシュを使用しない。
   // 異なる取得処理の結果を、暗黙に共有しないため。

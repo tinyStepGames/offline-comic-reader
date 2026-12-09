@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/site_player_presentation.dart';
+import 'package:offline_comic_reader/site_player_presentation.dart';
 
 class RetainedProbe extends StatefulWidget {
   const RetainedProbe({

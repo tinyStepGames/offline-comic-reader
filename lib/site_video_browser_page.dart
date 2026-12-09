@@ -528,6 +528,8 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
     await Future<void>.delayed(const Duration(milliseconds: 250));
 
     while (_currentPlayerReveal(generation, document, controller)) {
+      if (!mounted) return;
+
       if (ModalRoute.of(context)?.isCurrent != true) {
         await Future<void>.delayed(const Duration(milliseconds: 300));
         continue;
@@ -1159,10 +1161,26 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
         body: SitePlayerChrome(
           immersive: _immersivePlayer,
           pinned: _menuOpen || _playerFocusBusy || _windowChanging,
-          top: _playerToolbar(),
-          bottom: _prepared
-              ? Material(color: Colors.black87, child: _playerFocusControls())
-              : const SizedBox.shrink(),
+          // player-controls-top-only-v1
+          top: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _playerToolbar(),
+              if (_prepared)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * 0.55,
+                  ),
+                  child: SingleChildScrollView(
+                    child: Material(
+                      color: Colors.black87,
+                      child: _playerFocusControls(),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          bottom: const SizedBox.shrink(),
           child: content,
         ),
       ),

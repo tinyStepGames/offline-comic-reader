@@ -25,7 +25,7 @@ class SitePlayerWindow {
   Future<void> _enqueue(Future<void> Function() operation) {
     final next = _tail.then(
       (_) => operation(),
-      onError: (Object _, StackTrace __) => operation(),
+      onError: (Object _, StackTrace _) => operation(),
     );
     _tail = next;
     return next;

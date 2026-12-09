@@ -3,12 +3,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/services/list_extraction_rule.dart';
-import '../lib/services/site_reading_settings.dart';
-import '../lib/services/site_rule_store.dart';
-import '../lib/services/video_source.dart';
-import '../lib/site_video_browser_page.dart';
-import '../lib/video_source_editor_page.dart';
+import 'package:offline_comic_reader/services/list_extraction_rule.dart';
+import 'package:offline_comic_reader/services/site_reading_settings.dart';
+import 'package:offline_comic_reader/services/site_rule_store.dart';
+import 'package:offline_comic_reader/services/video_source.dart';
+import 'package:offline_comic_reader/site_video_browser_page.dart';
+import 'package:offline_comic_reader/video_source_editor_page.dart';
 
 SavedSiteRule makeSite({bool savedVideo = false}) {
   final fields = defaultListFields();

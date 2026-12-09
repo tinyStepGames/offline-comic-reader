@@ -98,7 +98,7 @@ String renderedImageReadinessScript({
 (() => {
   const selector = $encodedSelector;
   const attribute = $encodedAttribute;
-''' +
+'''
       r'''
   const elements = [...document.querySelectorAll(selector)];
   if (elements.length > 2000) {

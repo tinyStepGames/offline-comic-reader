@@ -57,7 +57,7 @@ class RuleBrowseResult {
 }
 
 class RuleBrowseClient {
-  RuleBrowseClient({RulePageFetcher? fetcher}) : _fetcher = fetcher;
+  RuleBrowseClient({this._fetcher});
 
   final HtmlProbeClient _client = HtmlProbeClient();
   final RulePageFetcher? _fetcher;

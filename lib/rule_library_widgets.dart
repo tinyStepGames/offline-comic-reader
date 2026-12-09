@@ -165,6 +165,8 @@ Future<void> openRuleLibraryItem({
     }
 
     if (selected == null) {
+      if (!context.mounted) return;
+
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => switch (currentSite.readingMode) {

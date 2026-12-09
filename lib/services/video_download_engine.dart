@@ -45,9 +45,8 @@ class VideoDownloadHttp {
   VideoDownloadHttp({
     required Iterable<String> allowedOrigins,
     required this.approveOrigin,
-    VideoDownloadTransport? transport,
-  }) : _transport = transport,
-       _allowed = allowedOrigins
+    this._transport,
+  }) : _allowed = allowedOrigins
            .map((value) => videoDownloadUri(value).origin)
            .toSet();
 

@@ -134,7 +134,7 @@ List<HlsDownloadChoice> parseHlsChoices(Uri base, String text) {
         url: videoDownloadUri(base.resolve(next).toString()),
         bandwidth: bandwidth,
         label: [
-          if (resolution != null) resolution,
+          ?resolution,
           '${(bandwidth / 1000000).toStringAsFixed(2)} Mbps',
         ].join(' / '),
       ),

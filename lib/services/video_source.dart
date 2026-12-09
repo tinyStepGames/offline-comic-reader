@@ -324,7 +324,7 @@ typedef VideoHtmlFetcher =
     });
 
 class VideoSourceClient {
-  VideoSourceClient({VideoHtmlFetcher? fetcher}) : _fetcher = fetcher;
+  VideoSourceClient({this._fetcher});
 
   final VideoHtmlFetcher? _fetcher;
   final HtmlProbeClient _client = HtmlProbeClient();

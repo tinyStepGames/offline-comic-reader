@@ -28,6 +28,7 @@ class RuleOnlineReaderPage extends StatefulWidget {
     this.workThumbnail,
     this.workUrl,
     this.workTitle,
+    this.readerDownloadAction,
   }) : assert(chapters.length > 0),
        assert(initialIndex >= 0 && initialIndex < chapters.length);
 
@@ -39,6 +40,9 @@ class RuleOnlineReaderPage extends StatefulWidget {
   final Uri? workThumbnail;
   final String? workUrl;
   final String? workTitle;
+
+  /// 画像リーダーの操作欄に表示する保存ボタン。
+  final Widget? readerDownloadAction;
 
   @override
   State<RuleOnlineReaderPage> createState() => _RuleOnlineReaderPageState();
@@ -344,6 +348,7 @@ class _RuleOnlineReaderPageState extends State<RuleOnlineReaderPage> {
             onOpened: () {
               unawaited(_rememberChapterOpened(chapterUrl));
             },
+            downloadAction: widget.readerDownloadAction,
             chapterStateAction: RuleLibraryFavoriteButton(
               site: widget.site,
               workUrl: widget.workUrl ?? chapterUrl,

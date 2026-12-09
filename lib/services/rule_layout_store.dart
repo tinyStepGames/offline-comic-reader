@@ -7,7 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 /// サイトルール本体とは別に、この端末の表示形式だけを保存する。
 class RuleLayoutStore {
-  RuleLayoutStore({Directory? directory}) : _directory = directory;
+  RuleLayoutStore({this._directory});
 
   final Directory? _directory;
   static final Map<String, Future<void>> _queues = {};

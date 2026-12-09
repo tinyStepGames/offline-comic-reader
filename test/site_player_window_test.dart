@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/services/site_player_window.dart';
+import 'package:offline_comic_reader/services/site_player_window.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

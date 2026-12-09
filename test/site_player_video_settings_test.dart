@@ -4,13 +4,13 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/services/html_probe.dart';
-import '../lib/services/list_extraction_rule.dart';
-import '../lib/services/site_import_comparison.dart';
-import '../lib/services/site_reading_settings.dart';
-import '../lib/services/site_rule_bundle.dart';
-import '../lib/services/site_rule_store.dart';
-import '../lib/services/video_source.dart';
+import 'package:offline_comic_reader/services/html_probe.dart';
+import 'package:offline_comic_reader/services/list_extraction_rule.dart';
+import 'package:offline_comic_reader/services/site_import_comparison.dart';
+import 'package:offline_comic_reader/services/site_reading_settings.dart';
+import 'package:offline_comic_reader/services/site_rule_bundle.dart';
+import 'package:offline_comic_reader/services/site_rule_store.dart';
+import 'package:offline_comic_reader/services/video_source.dart';
 
 const siteVideo = VideoSourceSettings(
   pageUrl: 'https://example.com/episode/sample',

@@ -5,8 +5,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-import '../lib/services/hls_download_plan.dart';
-import '../lib/services/video_download_engine.dart';
+import 'package:offline_comic_reader/services/hls_download_plan.dart';
+import 'package:offline_comic_reader/services/video_download_engine.dart';
 
 const master = '''
 #EXTM3U

@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:convert';
 
 import 'rule_browse_client.dart';
@@ -66,7 +65,7 @@ class BrowseSnapshotCache {
 
   final DateTime Function() _now;
 
-  final _entries = LinkedHashMap<String, BrowseSnapshot>();
+  final _entries = <String, BrowseSnapshot>{};
 
   bool _expired(BrowseSnapshot value) {
     final age = _now().difference(value.fetchedAt);
