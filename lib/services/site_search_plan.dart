@@ -38,5 +38,6 @@ SavedSiteRule makeSiteSearchPlan(SavedSiteRule site, String keyword) {
     searchSettings: settings,
     browseTabs: site.browseTabs,
     readingSettings: site.readingSettings,
+    mainTabTitle: site.mainTabTitle,
   );
 }

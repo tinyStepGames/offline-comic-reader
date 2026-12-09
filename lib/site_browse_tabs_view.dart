@@ -77,7 +77,7 @@ class _SiteBrowseTabsViewState extends State<SiteBrowseTabsView>
       isScrollable: true,
       tabAlignment: TabAlignment.start,
       tabs: [
-        const Tab(text: '作品一覧'),
+        Tab(text: widget.site.mainTabTitle),
         for (final tab in widget.site.browseTabs) Tab(text: tab.title),
       ],
     );

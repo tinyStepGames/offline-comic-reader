@@ -38,5 +38,6 @@ SavedSiteRule makeSiteBrowseTabPlan(SavedSiteRule site, SiteBrowseTab tab) {
     searchSettings: site.searchSettings,
     browseTabs: site.browseTabs,
     readingSettings: site.readingSettings,
+    mainTabTitle: site.mainTabTitle,
   );
 }
