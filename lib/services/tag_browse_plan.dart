@@ -137,6 +137,7 @@ TagBrowsePlan makeTagBrowsePlan(
       searchSettings: site.searchSettings,
       browseTabs: site.browseTabs,
       readingSettings: site.readingSettings,
+      mainTabTitle: site.mainTabTitle,
     ),
     notice: pagination == null
         ? 'このページ送り形式はタグURLへ安全に適用できないため、'

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'editor_unsaved_changes.dart';
+import 'site_main_tab_title_editor_page.dart';
 
 import 'list_rule_lab_page.dart';
 import 'services/download_store.dart';
@@ -34,7 +35,10 @@ class _SiteBrowseTabsEditorPageState extends State<SiteBrowseTabsEditorPage> {
     _site = widget.site;
   }
 
-  Future<void> _persist(List<SiteBrowseTab> tabs) async {
+  Future<void> _persist(
+    List<SiteBrowseTab> tabs, {
+    String? mainTabTitle,
+  }) async {
     if (_busy) throw StateError('別の操作を処理中です');
 
     setState(() => _busy = true);
@@ -43,6 +47,7 @@ class _SiteBrowseTabsEditorPageState extends State<SiteBrowseTabsEditorPage> {
       final saved = await SiteRuleStore(widget.store.root).saveBrowseTabs(
         id: _site.id,
         tabs: tabs,
+        mainTabTitle: mainTabTitle,
         expectedUpdatedAt: _site.updatedAt,
       );
 
@@ -55,6 +60,19 @@ class _SiteBrowseTabsEditorPageState extends State<SiteBrowseTabsEditorPage> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _editMainTitle() async {
+    if (_busy) return;
+
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => SiteMainTabTitleEditorPage(
+          initialTitle: _site.mainTabTitle,
+          onSave: (title) => _persist(_site.browseTabs, mainTabTitle: title),
+        ),
+      ),
+    );
   }
 
   Future<void> _edit([SiteBrowseTab? existing]) async {
@@ -155,9 +173,21 @@ class _SiteBrowseTabsEditorPageState extends State<SiteBrowseTabsEditorPage> {
           Text(_site.name, style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 12),
           const Text(
-            '通常の「作品一覧」は先頭に残ります。'
-            'その右側に表示するタブを追加してください。\n'
-            '追加・編集・並び替え・削除は、その操作で保存されます。',
+            '先頭タブは通常の作品一覧です。名前だけ変更できます。\n'
+            'その右側に表示するタブも追加できます。\n'
+            '名前の変更・追加・編集・並び替え・削除は、'
+            'それぞれの保存操作で反映されます。',
+          ),
+          const SizedBox(height: 12),
+          Card(
+            key: const ValueKey('site-main-tab-title-card'),
+            child: ListTile(
+              leading: const Icon(Icons.home_outlined),
+              title: Text('先頭タブ：${_site.mainTabTitle}'),
+              subtitle: const Text('名前だけ変更します。URL・一覧ルール・表示順は変わりません。'),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: _busy ? null : _editMainTitle,
+            ),
           ),
           const SizedBox(height: 12),
           FilledButton.icon(

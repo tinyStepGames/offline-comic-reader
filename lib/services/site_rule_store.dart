@@ -21,6 +21,7 @@ class SavedSiteRule {
     this.tagNavigation,
     this.searchSettings,
     this.browseTabs = const [],
+    this.mainTabTitle = defaultMainTabTitle,
     this.readingSettings,
   });
 
@@ -32,6 +33,10 @@ class SavedSiteRule {
   final TagNavigationSettings? tagNavigation;
   final SiteSearchSettings? searchSettings;
   final List<SiteBrowseTab> browseTabs;
+
+  static const defaultMainTabTitle = '作品一覧';
+
+  final String mainTabTitle;
   final SiteReadingSettings? readingSettings;
 
   SiteReadingMode get readingMode =>
@@ -39,6 +44,7 @@ class SavedSiteRule {
 
   Map<String, dynamic> toJson() => {
     'id': id,
+    if (mainTabTitle != defaultMainTabTitle) 'mainTabTitle': mainTabTitle,
     'name': name,
     'updatedAt': updatedAt.toUtc().toIso8601String(),
     'rules': rules.map((key, rule) => MapEntry(key, rule.toJson())),
@@ -61,11 +67,20 @@ class SavedSiteRule {
         'tagNavigation',
         'searchSettings',
         'browseTabs',
+        'mainTabTitle',
         'readingSettings',
       }.contains(key),
     )) {
       throw const FormatException('未対応のサイト保存項目です');
     }
+
+    if (data.containsKey('mainTabTitle') && data['mainTabTitle'] is! String) {
+      throw const FormatException('先頭タブの名前の保存形式が不正です');
+    }
+
+    final mainTabTitle = checkedMainTabTitle(
+      data['mainTabTitle'] as String? ?? defaultMainTabTitle,
+    );
 
     final id = data['id'] as String;
     final name = checkedSiteRuleName(data['name'] as String);
@@ -126,8 +141,21 @@ class SavedSiteRule {
       searchSettings: searchSettings,
       browseTabs: browseTabs,
       readingSettings: readingSettings,
+      mainTabTitle: mainTabTitle,
     );
   }
+}
+
+String checkedMainTabTitle(String value) {
+  final title = value.trim();
+
+  if (title.isEmpty) return SavedSiteRule.defaultMainTabTitle;
+
+  if (title.length > 40 || RegExp(r'[\x00-\x1f\x7f]').hasMatch(title)) {
+    throw const FormatException('先頭タブの名前は改行を含まない40文字以内で入力してください');
+  }
+
+  return title;
 }
 
 String checkedSiteRuleName(String value) {
@@ -206,6 +234,7 @@ class SiteRuleStore {
     }
 
     for (final site in sites) {
+      checkedMainTabTitle(site.mainTabTitle);
       site.readingSettings?.validateFor(site.rules.values);
       SiteBrowseTab.validateList(site.browseTabs, site.rules);
       site.searchSettings?.validateFor(site.rules);
@@ -279,6 +308,9 @@ class SiteRuleStore {
       searchSettings: index >= 0 ? sites[index].searchSettings : null,
       browseTabs: index >= 0 ? sites[index].browseTabs : const [],
       readingSettings: index >= 0 ? sites[index].readingSettings : null,
+      mainTabTitle: index >= 0
+          ? sites[index].mainTabTitle
+          : SavedSiteRule.defaultMainTabTitle,
       name: checkedName,
       rules: Map.unmodifiable(rules),
       updatedAt: DateTime.now().toUtc(),
@@ -314,6 +346,7 @@ class SiteRuleStore {
       searchSettings: old.searchSettings,
       browseTabs: old.browseTabs,
       readingSettings: old.readingSettings,
+      mainTabTitle: old.mainTabTitle,
       updatedAt: DateTime.now().toUtc(),
     );
 
@@ -337,6 +370,7 @@ class SiteRuleStore {
       searchSettings: old.searchSettings,
       browseTabs: old.browseTabs,
       readingSettings: old.readingSettings,
+      mainTabTitle: old.mainTabTitle,
       updatedAt: DateTime.now().toUtc(),
     );
     await _write(sites);
@@ -428,6 +462,7 @@ class SiteRuleStore {
       searchSettings: old.searchSettings,
       browseTabs: old.browseTabs,
       readingSettings: old.readingSettings,
+      mainTabTitle: old.mainTabTitle,
       updatedAt: DateTime.now().toUtc(),
     );
 
@@ -474,6 +509,7 @@ class SiteRuleStore {
   Future<SavedSiteRule> saveBrowseTabs({
     required String id,
     required List<SiteBrowseTab> tabs,
+    String? mainTabTitle,
     required DateTime expectedUpdatedAt,
   }) => _locked(() async {
     final sites = await _read();
@@ -491,6 +527,10 @@ class SiteRuleStore {
     SiteBrowseTab.validateList(checked, old.rules);
 
     final data = old.toJson();
+
+    if (mainTabTitle != null) {
+      data['mainTabTitle'] = checkedMainTabTitle(mainTabTitle);
+    }
 
     if (checked.isEmpty) {
       data.remove('browseTabs');
