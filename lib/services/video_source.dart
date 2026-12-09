@@ -4,8 +4,12 @@ import 'package:dio/dio.dart';
 import 'package:html/parser.dart' as html;
 
 import 'html_probe.dart';
+import 'site_player_focus.dart';
+import 'site_video_browser_policy.dart';
 
 enum VideoUrlSource { jsonLd, attribute }
+
+enum VideoPlaybackMode { direct, sitePlayer }
 
 class VideoSourceSettings {
   const VideoSourceSettings({
@@ -14,6 +18,8 @@ class VideoSourceSettings {
     this.selector = 'video, source',
     this.attribute = 'src',
     this.allowedOrigins = const [],
+    this.playbackMode = VideoPlaybackMode.direct,
+    this.playerSelector = 'iframe',
   });
 
   final String pageUrl;
@@ -21,12 +27,30 @@ class VideoSourceSettings {
   final String selector;
   final String attribute;
 
-  /// 最初に抽出した動画URLの許可元。
-  /// HLSの内部通信を制限するネットワーク境界ではない。
+  /// 直接再生で最初に抽出する動画URLの許可元。
+  /// WebView内部の全通信を制限する境界ではない。
   final List<String> allowedOrigins;
+
+  final VideoPlaybackMode playbackMode;
+
+  /// 掲載ページ上にあるiframeまたはvideo要素。
+  /// iframeのURLや抽出済み動画URLは保存しない。
+  final String playerSelector;
+
+  bool get usesSitePlayer => playbackMode == VideoPlaybackMode.sitePlayer;
 
   void validate() {
     htmlProbeUri(pageUrl);
+
+    if (usesSitePlayer) {
+      siteVideoBrowserUri(pageUrl);
+      checkedSitePlayerFocusSelector(playerSelector);
+
+      if (utf8.encode(jsonEncode(toJson())).length > 24 * 1024) {
+        throw const FormatException('動画設定が大きすぎます');
+      }
+      return;
+    }
 
     if (selector.length > 8192 ||
         (source == VideoUrlSource.attribute &&
@@ -76,16 +100,55 @@ class VideoSourceSettings {
     }
   }
 
-  Map<String, dynamic> toJson() => {
-    'version': 1,
-    'pageUrl': pageUrl,
-    'source': source.name,
-    'selector': selector,
-    'attribute': attribute,
-    'allowedOrigins': allowedOrigins,
-  };
+  Map<String, dynamic> toJson() {
+    if (usesSitePlayer) {
+      return {
+        'version': 2,
+        'pageUrl': pageUrl,
+        'playbackMode': playbackMode.name,
+        'playerSelector': playerSelector.trim(),
+      };
+    }
+
+    // 既存の直接再生設定は従来の形式を維持する。
+    return {
+      'version': 1,
+      'pageUrl': pageUrl,
+      'source': source.name,
+      'selector': selector,
+      'attribute': attribute,
+      'allowedOrigins': allowedOrigins,
+    };
+  }
 
   factory VideoSourceSettings.fromJson(Map<String, dynamic> data) {
+    if (data['version'] == 2) {
+      if (data['pageUrl'] is! String ||
+          data['playbackMode'] != VideoPlaybackMode.sitePlayer.name ||
+          data['playerSelector'] is! String ||
+          data.keys.any(
+            (key) => !const {
+              'version',
+              'pageUrl',
+              'playbackMode',
+              'playerSelector',
+            }.contains(key),
+          )) {
+        throw const FormatException('未対応のサイトプレーヤー設定です');
+      }
+
+      final result = VideoSourceSettings(
+        pageUrl: data['pageUrl'] as String,
+        playbackMode: VideoPlaybackMode.sitePlayer,
+        playerSelector: checkedSitePlayerFocusSelector(
+          data['playerSelector'] as String,
+        ),
+      );
+
+      result.validate();
+      return result;
+    }
+
     if (data['version'] != 1 ||
         data['pageUrl'] is! String ||
         data['source'] is! String ||
@@ -145,6 +208,10 @@ VideoExtractionResult extractVideoUrls({
   required VideoSourceSettings settings,
 }) {
   settings.validate();
+
+  if (settings.usesSitePlayer) {
+    throw UnsupportedError('この設定はサイト内プレーヤー用です。動画URLの抽出は行いません。');
+  }
 
   if (page.uri.origin != htmlProbeUri(settings.pageUrl).origin) {
     throw const FormatException('取得したページの取得元が動画設定と異なります');
@@ -268,6 +335,13 @@ class VideoSourceClient {
     required CancelToken cancelToken,
   }) async {
     settings.validate();
+
+    if (settings.usesSitePlayer) {
+      throw UnsupportedError(
+        'サイト内プレーヤー方式では動画URLの取得・動画保存は行いません。'
+        '掲載ページをサイトプレーヤーで開いてください。',
+      );
+    }
 
     if (cancelToken.isCancelled) {
       throw StateError('動画URLの取得を中止しました');

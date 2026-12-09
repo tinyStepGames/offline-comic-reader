@@ -3,6 +3,8 @@
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/encodable_value.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -23,6 +25,14 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  bool SetPlayerFullscreen(bool fullscreen);
+
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      player_window_channel_;
+  bool player_fullscreen_ = false;
+  LONG_PTR player_original_style_ = 0;
+  WINDOWPLACEMENT player_original_placement_ = {sizeof(WINDOWPLACEMENT)};
+
   // The project to run.
   flutter::DartProject project_;
 

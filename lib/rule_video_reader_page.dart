@@ -310,6 +310,16 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
       return;
     }
 
+    if (widget.site.readingSettings?.video?.usesSitePlayer == true) {
+      setState(() {
+        _index = target;
+        _siteBrowserTarget = target;
+        _error = null;
+      });
+      await _openSitePlayer();
+      return;
+    }
+
     final token = CancelToken();
     _cancel = token;
     final generation = ++_generation;
@@ -519,8 +529,13 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
 
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) =>
-              SiteVideoBrowserPage(url: page.toString(), title: chapter.title),
+          builder: (_) => SiteVideoBrowserPage(
+            url: page.toString(),
+            title: chapter.title,
+            playerSelector: settings.usesSitePlayer
+                ? settings.playerSelector
+                : null,
+          ),
         ),
       );
 
@@ -611,6 +626,8 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
   Widget build(BuildContext context) {
     final session = _session;
     final chapter = widget.chapters[_index];
+    final usesSitePlayer =
+        widget.site.readingSettings?.video?.usesSitePlayer == true;
     final locked = _loading || _changingRate || _leaving || _openingSiteBrowser;
     final siteBrowserUrl = widget.chapters[_siteBrowserTarget ?? _index].url;
     final url = chapter.url;
@@ -637,7 +654,7 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
                   ? null
                   : _openSitePlayer,
             ),
-            if (url != null)
+            if (url != null && !usesSitePlayer)
               VideoDownloadButton(
                 site: widget.site,
                 workUrl: widget.workUrl ?? url.toString(),
@@ -652,11 +669,12 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
                   }
                 },
               ),
-            VideoSpeedButton(
-              rate: _rate,
-              enabled: !locked && session != null,
-              onChanged: _changeRate,
-            ),
+            if (!usesSitePlayer)
+              VideoSpeedButton(
+                rate: _rate,
+                enabled: !locked && session != null,
+                onChanged: _changeRate,
+              ),
             if (url != null)
               RuleLibraryFavoriteButton(
                 site: widget.site,
@@ -693,15 +711,20 @@ class _RuleVideoReaderPageState extends State<RuleVideoReaderPage>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              _error ?? '動画を開く準備ができました。',
+                              _error ??
+                                  (usesSitePlayer
+                                      ? 'サイト内プレーヤー方式です。\n'
+                                            '下のボタンで、この話の掲載ページを開けます。'
+                                      : '動画を開く準備ができました。'),
                               textAlign: TextAlign.center,
                             ),
                             const SizedBox(height: 16),
-                            FilledButton.icon(
-                              onPressed: locked ? null : () => _load(_index),
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('再試行'),
-                            ),
+                            if (!usesSitePlayer)
+                              FilledButton.icon(
+                                onPressed: locked ? null : () => _load(_index),
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('再試行'),
+                              ),
                             const SizedBox(height: 12),
                             SiteVideoBrowserButton(
                               key: const ValueKey(
