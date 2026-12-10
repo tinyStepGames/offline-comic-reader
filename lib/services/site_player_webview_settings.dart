@@ -19,6 +19,12 @@ InAppWebViewSettings buildSitePlayerWebViewSettings({
     incognito: true,
   );
 
+  // ios-native-pip-settings-v1
+  // 他プラットフォームの設定マップは変更しない。
+  if (isIOS) {
+    settings.allowsPictureInPictureMediaPlayback = true;
+  }
+
   if (isIOS && desktopMode) {
     settings.preferredContentMode = UserPreferredContentMode.DESKTOP;
   }

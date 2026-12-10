@@ -72,5 +72,9 @@
     <string>作成したサイト設定のQR画像を写真ライブラリに保存するために使用します。</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>サイト設定のQR画像を写真ライブラリから選択して読み取り、作成したQR画像を保存するために使用します。</string>
+<key>UIBackgroundModes</key>
+<array>
+<string>audio</string>
+</array>
 </dict>
 </plist>

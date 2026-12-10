@@ -9,6 +9,7 @@ class SitePlayerPresentation extends StatelessWidget {
     required this.onRetry,
     required this.onShowPage,
     required this.child,
+    this.keepChildPainted = false,
   });
 
   final bool concealed;
@@ -17,6 +18,12 @@ class SitePlayerPresentation extends StatelessWidget {
   final VoidCallback onRetry;
   final VoidCallback onShowPage;
   final Widget child;
+
+  // ios-player-keep-painted-v1
+  // iOSの準備中もPlatformViewの描画を止めない。
+  // 見た目は手前の黒いカバーで隠し、入力はIgnorePointerで止める。
+  // デフォルトfalseにより他プラットフォームの従来動作を維持する。
+  final bool keepChildPainted;
 
   @override
   Widget build(BuildContext context) => Stack(
@@ -27,7 +34,10 @@ class SitePlayerPresentation extends StatelessWidget {
         ignoring: concealed,
         child: ExcludeSemantics(
           excluding: concealed,
-          child: Opacity(opacity: concealed ? 0 : 1, child: child),
+          child: Opacity(
+            opacity: concealed && !keepChildPainted ? 0 : 1,
+            child: child,
+          ),
         ),
       ),
       if (concealed)
