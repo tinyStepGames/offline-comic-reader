@@ -1,4 +1,6 @@
 import 'services/site_video_browser_error.dart';
+import 'services/site_player_webview_settings.dart';
+import 'services/site_player_dom_diagnostic.dart';
 import 'services/site_player_focus.dart';
 import 'services/site_player_reveal.dart';
 import 'services/site_player_window.dart';
@@ -116,6 +118,11 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
   bool _closing = false;
   bool _allowClose = false;
   bool _windowWarningShown = false;
+
+  // ios-player-stage1-v1
+  // この画面での比較専用。保存サイト設定やWindowsには適用しない。
+  bool _iosDesktopMode = false;
+  bool _iosActionBusy = false;
 
   bool get _immersivePlayer =>
       !_chromePinned &&
@@ -332,6 +339,12 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
                 case 'help':
                   _showHelp();
                   break;
+                case 'ios-display':
+                  unawaited(_changeIosDisplayMode());
+                  break;
+                case 'ios-diagnostic':
+                  unawaited(_showIosDomDiagnostic());
+                  break;
               }
             },
             itemBuilder: (_) => [
@@ -345,6 +358,18 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
                   value: 'copy',
                   child: Text('掲載ページのURLをコピー'),
                 ),
+              if (Platform.isIOS && _prepared) ...[
+                PopupMenuItem(
+                  value: 'ios-display',
+                  enabled: !_iosActionBusy && !_playerFocusBusy && !_closing,
+                  child: Text(_iosDesktopMode ? '標準表示で開き直す' : 'PC向け表示で開き直す'),
+                ),
+                PopupMenuItem(
+                  value: 'ios-diagnostic',
+                  enabled: !_iosActionBusy && !_playerFocusBusy && !_closing,
+                  child: const Text('要素診断（iOS）'),
+                ),
+              ],
               const PopupMenuItem(value: 'help', child: Text('この再生方式について')),
             ],
           ),
@@ -861,6 +886,168 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
     ),
   );
 
+  Future<void> _changeIosDisplayMode() async {
+    if (!Platform.isIOS ||
+        _iosActionBusy ||
+        _playerFocusBusy ||
+        _closing ||
+        !_prepared) {
+      return;
+    }
+
+    final controller = _controller;
+    final policy = _policy;
+    if (controller == null || policy == null) return;
+
+    final nextDesktop = !_iosDesktopMode;
+    final document = _playerFocusDocument;
+
+    setState(() => _iosActionBusy = true);
+
+    try {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(nextDesktop ? 'PC向け表示を試す' : '標準表示へ戻す'),
+          content: const Text(
+            'この話の掲載ページを開き直します。\n'
+            'サーバー選択や再生操作はやり直しになります。\n\n'
+            '変更はこの画面を閉じるまでです。'
+            '保存済みサイト設定やCookieの設定は変更しません。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('キャンセル'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('開き直す'),
+            ),
+          ],
+        ),
+      );
+
+      if (!mounted ||
+          _closing ||
+          accepted != true ||
+          document != _playerFocusDocument ||
+          !identical(controller, _controller)) {
+        return;
+      }
+
+      // 古いdocumentに対するフォーカス待機を止める。
+      _playerFocusDocument++;
+      _playerRevealDeadline?.cancel();
+      _playerFocusTimer?.cancel();
+      _playerReveal.showPage();
+
+      await controller
+          .setSettings(
+            settings: buildSitePlayerWebViewSettings(
+              isIOS: true,
+              desktopMode: nextDesktop,
+            ),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (!mounted || _closing || !identical(controller, _controller)) {
+        return;
+      }
+
+      setState(() {
+        _iosDesktopMode = nextDesktop;
+        _playerOnly = false;
+        _error = null;
+      });
+
+      _beginPlayerPresentation();
+
+      await controller
+          .loadUrl(
+            urlRequest: URLRequest(url: WebUri(policy.initial.toString())),
+          )
+          .timeout(const Duration(seconds: 15));
+    } catch (_) {
+      _notice('表示モードを切り替えられませんでした。ページを開き直してください。');
+    } finally {
+      if (mounted) setState(() => _iosActionBusy = false);
+    }
+  }
+
+  Future<void> _showIosDomDiagnostic() async {
+    if (!Platform.isIOS ||
+        _iosActionBusy ||
+        _playerFocusBusy ||
+        _closing ||
+        !_prepared) {
+      return;
+    }
+
+    final controller = _controller;
+    if (controller == null) return;
+
+    final document = _playerFocusDocument;
+    setState(() => _iosActionBusy = true);
+
+    try {
+      final raw = await controller
+          .evaluateJavascript(
+            source: buildSitePlayerDomDiagnosticScript(_playerFocusSelector),
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (!mounted || _closing || !identical(controller, _controller)) {
+        return;
+      }
+
+      if (document != _playerFocusDocument) {
+        _notice('診断中にページが変わりました。読み込み後にもう一度お試しください。');
+        return;
+      }
+
+      final diagnostic = SitePlayerDomDiagnostic.decode(raw);
+      final report = diagnostic.format(
+        selector: _playerFocusSelector,
+        desktopMode: _iosDesktopMode,
+      );
+
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('サイトプレーヤー要素診断'),
+          content: SizedBox(
+            width: 560,
+            child: SingleChildScrollView(child: SelectableText(report)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => unawaited(_copyIosDiagnostic(report)),
+              child: const Text('診断をコピー'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('閉じる'),
+            ),
+          ],
+        ),
+      );
+    } catch (_) {
+      _notice('診断を取得できませんでした。ページの読み込み後に再試行してください。');
+    } finally {
+      if (mounted) setState(() => _iosActionBusy = false);
+    }
+  }
+
+  Future<void> _copyIosDiagnostic(String report) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: report));
+      _notice('診断をコピーしました。');
+    } catch (_) {
+      _notice('診断をコピーできませんでした。');
+    }
+  }
+
   void _showHelp() {
     showDialog<void>(
       context: context,
@@ -955,17 +1142,9 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
             initialUrlRequest: URLRequest(
               url: WebUri(policy.initial.toString()),
             ),
-            initialSettings: InAppWebViewSettings(
-              javaScriptEnabled: true,
-              useShouldOverrideUrlLoading: true,
-              mediaPlaybackRequiresUserGesture: true,
-              allowsInlineMediaPlayback: true,
-              javaScriptCanOpenWindowsAutomatically: false,
-              supportMultipleWindows: true,
-              allowFileAccessFromFileURLs: false,
-              allowUniversalAccessFromFileURLs: false,
-              useOnDownloadStart: true,
-              incognito: true,
+            initialSettings: buildSitePlayerWebViewSettings(
+              isIOS: Platform.isIOS,
+              desktopMode: _iosDesktopMode,
             ),
             onWebViewCreated: (controller) {
               _controller = controller;
@@ -1160,7 +1339,11 @@ class _SiteVideoBrowserPageState extends State<SiteVideoBrowserPage> {
         backgroundColor: Colors.black,
         body: SitePlayerChrome(
           immersive: _immersivePlayer,
-          pinned: _menuOpen || _playerFocusBusy || _windowChanging,
+          pinned:
+              _menuOpen ||
+              _playerFocusBusy ||
+              _windowChanging ||
+              _iosActionBusy,
           // player-controls-top-only-v1
           top: Column(
             mainAxisSize: MainAxisSize.min,
