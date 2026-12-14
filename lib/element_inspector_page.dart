@@ -1667,7 +1667,9 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
                     supportMultipleWindows: true,
                     allowFileAccessFromFileURLs: false,
                     allowUniversalAccessFromFileURLs: false,
-                    incognito: true,
+                    // ios-browse-session-v1
+                    // iOSだけ通常閲覧・手動認証と同じ永続保存を使う。
+                    incognito: !(Platform.isIOS || Platform.isAndroid),
                   ),
                   onWebViewCreated: (controller) {
                     if (!mounted) return;

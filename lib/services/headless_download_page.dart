@@ -9,6 +9,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'html_probe.dart';
+import 'browse_webview_state.dart';
+// ios-browse-session-v1
 import 'browse_web_session.dart';
 import 'inspector_navigation_policy.dart';
 // browse-session-persistence-v1
@@ -30,7 +32,12 @@ Future<HtmlProbePage> fetchRenderedDownloadPage(
   }
 
   final target = htmlProbeUri(input);
-  final useBrowseSession = persistBrowseSession && Platform.isWindows;
+  final useBrowseSession = usePersistentBrowseWebView(
+    requested: persistBrowseSession,
+    isWindows: Platform.isWindows,
+    isIOS: Platform.isIOS,
+    isAndroid: Platform.isAndroid,
+  );
 
   if (target.origin != allowedOrigin) {
     throw const FormatException('取得元が一致しません');
@@ -135,6 +142,17 @@ Future<HtmlProbePage> fetchRenderedDownloadPage(
         if (!created.isCompleted) created.complete(controller);
       },
       shouldOverrideUrlLoading: (controller, action) async {
+        final value = action.request.url?.toString();
+
+        // iOSの初期内部文書だけを許可する。
+        // 外部接続先の検証条件は変えない。
+        if ((Platform.isIOS || Platform.isAndroid) &&
+            action.isForMainFrame &&
+            value != null &&
+            isTransientBrowseDocument(value)) {
+          return NavigationActionPolicy.ALLOW;
+        }
+
         if (useBrowseSession) {
           final permit = InspectorNavigationPolicy(input).allows(
             action.request.url?.toString(),
@@ -160,6 +178,12 @@ Future<HtmlProbePage> fetchRenderedDownloadPage(
       },
       onLoadStart: (controller, url) {
         navigationGeneration++;
+
+        if ((Platform.isIOS || Platform.isAndroid) &&
+            isTransientBrowseDocument(url?.toString())) {
+          return;
+        }
+
         if (url != null && !allowed(url)) {
           stop(const FormatException('別の取得元への移動を中止しました'));
         }
@@ -271,6 +295,20 @@ function ocrListFingerprint(nodes) {
         stableSince = null;
       } else if (raw is String && raw.length <= 16000) {
         final data = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+
+        if ((Platform.isIOS || Platform.isAndroid) &&
+            isTransientBrowseDocument(data['url'] as String?)) {
+          previousSignature = null;
+          stableSince = null;
+          listReadiness.reset(clock.elapsed);
+
+          // 既存の全体上限とキャンセル判定は維持する。
+          await guarded(
+            Future<void>.delayed(const Duration(milliseconds: 200)),
+          );
+          continue;
+        }
+
         final pageUri = htmlProbeUri(data['url'] as String);
 
         if (pageUri.origin != allowedOrigin) {

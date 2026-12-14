@@ -117,9 +117,7 @@ void main() {
 
     expect(
       source,
-      contains(
-        'persistBrowseSession: retainBrowseSession && Platform.isWindows',
-      ),
+      contains('persistBrowseSession: usePersistentBrowseWebView('),
     );
   });
 
@@ -135,7 +133,10 @@ void main() {
 
     expect(headless, contains('bool persistBrowseSession = false'));
 
-    expect(headless, contains('persistBrowseSession && Platform.isWindows'));
+    expect(
+      headless,
+      contains('final useBrowseSession = usePersistentBrowseWebView('),
+    );
 
     expect(headless, contains('_DownloadWebViewEnvironment.get()'));
   });
@@ -145,10 +146,7 @@ void main() {
 
     expect(source, contains('if (widget.manualCapture)'));
     expect(source, contains('BrowseWebSession.environmentFor('));
-    expect(
-      source,
-      contains('incognito: !(Platform.isWindows && widget.manualCapture)'),
-    );
+    expect(source, contains('incognito: !usePersistentBrowseWebView('));
 
     // 既存の目視確認用保存領域も残す。
     expect(source, contains('rule-inspector-webview'));

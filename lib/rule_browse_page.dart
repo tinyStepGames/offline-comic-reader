@@ -21,6 +21,8 @@ import 'site_document_reader_page.dart';
 // site-document-reader-v1
 // browse-session-persistence-v1
 import 'services/browse_auth_recovery.dart';
+import 'services/browse_webview_state.dart';
+// ios-browse-session-v1
 import 'browse_auth_recovery_button.dart';
 import 'rendered_rule_page.dart';
 import 'services/browse_snapshot_cache.dart';
@@ -724,7 +726,12 @@ class _RuleBrowsePageState extends State<RuleBrowsePage> {
         allowedOrigin: allowedOrigin,
         groupSelector: groupSelector,
         fastForLists: _isWorks,
-        persistBrowseSession: retainBrowseSession && Platform.isWindows,
+        persistBrowseSession: usePersistentBrowseWebView(
+          requested: retainBrowseSession,
+          isWindows: Platform.isWindows,
+          isIOS: Platform.isIOS,
+          isAndroid: Platform.isAndroid,
+        ),
       );
 
       if (!mounted || cancelToken.isCancelled) {
@@ -736,7 +743,17 @@ class _RuleBrowsePageState extends State<RuleBrowsePage> {
       if (mounted &&
           !cancelToken.isCancelled &&
           identical(cancelToken, _cancel) &&
-          isBrowseAccessDenied(error)) {
+          (isBrowseAccessDenied(error) ||
+              canOfferIosBrowseRecovery(
+                error: error,
+                input: input,
+                allowedOrigin: allowedOrigin,
+                groupSelector: groupSelector,
+                isIOS: Platform.isIOS,
+                isAndroid: Platform.isAndroid,
+                requested: retainBrowseSession,
+                cancelled: cancelToken.isCancelled,
+              ))) {
         _browseRecovery = BrowseAuthRecoveryRequest(
           input: input,
           allowedOrigin: allowedOrigin,
@@ -1268,6 +1285,82 @@ class _RuleBrowsePageState extends State<RuleBrowsePage> {
     ),
   );
 
+  // mobile-browse-entry-v1
+  Future<HtmlProbePage> _fetchManuallyAuthenticatedBrowsePage(
+    String input, {
+    required CancelToken cancelToken,
+    required String allowedOrigin,
+    required String groupSelector,
+  }) async {
+    if (!mounted ||
+        cancelToken.isCancelled ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      throw StateError('認証画面を開く操作を中止しました');
+    }
+
+    final request = BrowseAuthRecoveryRequest(
+      input: input,
+      allowedOrigin: allowedOrigin,
+      groupSelector: groupSelector,
+    );
+
+    final page = await Navigator.of(context).push<HtmlProbePage>(
+      MaterialPageRoute<HtmlProbePage>(
+        builder: (_) => RenderedRulePage(
+          url: request.input,
+          allowedOrigin: request.allowedOrigin,
+          groupSelector: request.groupSelector,
+          cancelToken: cancelToken,
+          manualCapture: true,
+        ),
+      ),
+    );
+
+    if (!mounted || cancelToken.isCancelled) {
+      throw StateError('取得を中止しました');
+    }
+    if (page == null) {
+      cancelToken.cancel('認証画面を閉じました');
+      throw StateError('認証画面を閉じました');
+    }
+
+    final fetcher = capturedBrowseRecoveryFetcher(request, page);
+    return fetcher(
+      input,
+      cancelToken: cancelToken,
+      allowedOrigin: allowedOrigin,
+      groupSelector: groupSelector,
+    );
+  }
+
+  Future<void> _openBrowseAuthentication() async {
+    if (!mounted ||
+        _busy ||
+        _moreBusy ||
+        _recoveringBrowse ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+
+    final cancel = _cancel;
+    if (_browseRecovery != null && cancel != null && !cancel.isCancelled) {
+      await _recoverBrowsePage();
+      return;
+    }
+
+    final template = widget.site.rules[widget.kind];
+    if (template?.acquisition != 'renderedDom') return;
+
+    setState(() => _recoveringBrowse = true);
+    try {
+      await _load(recoveredFetcher: _fetchManuallyAuthenticatedBrowsePage);
+    } finally {
+      if (mounted) {
+        setState(() => _recoveringBrowse = false);
+      }
+    }
+  }
+
   Future<void> _clearBrowseAuthentication() async {
     if (!Platform.isWindows || _busy || _moreBusy || _recoveringBrowse) {
       return;
@@ -1390,21 +1483,27 @@ class _RuleBrowsePageState extends State<RuleBrowsePage> {
                   : widget.workTitle ?? 'チャプター一覧',
             ),
             actions: [
-              if (Platform.isWindows &&
-                  widget.site.rules[widget.kind]?.acquisition == 'renderedDom')
+              if (widget.site.rules[widget.kind]?.acquisition == 'renderedDom')
                 PopupMenuButton<String>(
                   tooltip: 'サイトの認証',
                   enabled: !_busy && !_moreBusy && !_recoveringBrowse,
                   onSelected: (value) {
-                    if (value == 'clear-auth') {
+                    if (value == 'open-auth') {
+                      unawaited(_openBrowseAuthentication());
+                    } else if (value == 'clear-auth') {
                       unawaited(_clearBrowseAuthentication());
                     }
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'clear-auth',
-                      child: Text('このサイトの認証Cookieを削除'),
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(
+                      value: 'open-auth',
+                      child: Text('ページを開いて確認・認証'),
                     ),
+                    if (Platform.isWindows)
+                      const PopupMenuItem(
+                        value: 'clear-auth',
+                        child: Text('このサイトの認証Cookieを削除'),
+                      ),
                   ],
                 ),
               if (_isWorks &&

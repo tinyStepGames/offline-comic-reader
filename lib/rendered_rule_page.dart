@@ -9,6 +9,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'services/html_probe.dart';
+import 'services/browse_webview_state.dart';
+// ios-browse-session-v1
 import 'services/browse_web_session.dart';
 // browse-session-persistence-v1
 import 'services/inspector_navigation_policy.dart';
@@ -196,6 +198,16 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
       }
 
       final data = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+
+      if ((Platform.isIOS || Platform.isAndroid) &&
+          isTransientBrowseDocument(data['url'] as String?)) {
+        setState(() {
+          _count = 0;
+          _status = 'ページを読み込み中です。表示されるまでお待ちください。';
+        });
+        return;
+      }
+
       final uri = htmlProbeUri(data['url'] as String);
       if (!_allowed(uri)) {
         throw const FormatException('設定した取得元とは異なるページです');
@@ -255,7 +267,16 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
 
       setState(() {
         // 停止理由・エラーを件数表示で上書きしない。
-        if (_auto) _status = waitingMessage;
+        if (_auto) {
+          _status = waitingMessage;
+        } else if ((Platform.isIOS || Platform.isAndroid) &&
+            widget.manualCapture) {
+          _status = count > 0
+              ? '一覧の候補が$count件見つかりました。'
+                    '目的のページか確認して「このページから取得」を押してください。'
+              : '一覧がまだ見つかりません。'
+                    '必要な認証を行い、目的の一覧が表示されるまでお待ちください。';
+        }
       });
     } catch (error) {
       if (mounted && !_finished && generation == _generation) {
@@ -595,7 +616,12 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
                       supportMultipleWindows: true,
                       allowFileAccessFromFileURLs: false,
                       allowUniversalAccessFromFileURLs: false,
-                      incognito: !(Platform.isWindows && widget.manualCapture),
+                      incognito: !usePersistentBrowseWebView(
+                        requested: widget.manualCapture,
+                        isWindows: Platform.isWindows,
+                        isIOS: Platform.isIOS,
+                        isAndroid: Platform.isAndroid,
+                      ),
                     ),
                     onWebViewCreated: (controller) {
                       _controller = controller;
@@ -605,6 +631,15 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
                       );
                     },
                     shouldOverrideUrlLoading: (controller, action) async {
+                      final value = action.request.url?.toString();
+
+                      if ((Platform.isIOS || Platform.isAndroid) &&
+                          action.isForMainFrame &&
+                          value != null &&
+                          isTransientBrowseDocument(value)) {
+                        return NavigationActionPolicy.ALLOW;
+                      }
+
                       if (widget.manualCapture) {
                         final allowed = InspectorNavigationPolicy(widget.url)
                             .allows(
