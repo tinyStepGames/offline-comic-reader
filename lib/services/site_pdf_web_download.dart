@@ -121,11 +121,22 @@ String _failureMessage(String code) {
 
 class SitePdfWebDownloadSession {
   SitePdfWebDownloadSession({required String viewId})
-    : _channel = MethodChannel(
+    : _ios = false,
+      _channel = MethodChannel(
         'offline_comic_reader/site_pdf_download/$viewId',
       );
 
+  SitePdfWebDownloadSession.ios({required String viewId})
+    : _ios = true,
+      _channel = MethodChannel(
+        'com.pichillilorenzo/flutter_inappwebview_$viewId',
+      );
+
+  final bool _ios;
   final MethodChannel _channel;
+
+  String _method(String name) =>
+      _ios ? 'ocrSitePdf${name[0].toUpperCase()}${name.substring(1)}' : name;
   bool _cancelled = false;
   bool _used = false;
 
@@ -133,7 +144,7 @@ class SitePdfWebDownloadSession {
     _cancelled = true;
 
     try {
-      await _channel.invokeMethod<void>('cancel');
+      await _channel.invokeMethod<void>(_method('cancel'));
     } catch (_) {
       // 画面破棄後など、ネイティブ側が既にない場合も終了扱い。
     }
@@ -162,7 +173,7 @@ class SitePdfWebDownloadSession {
 
       _checkCancelled();
 
-      await _channel.invokeMethod<void>('arm', {
+      await _channel.invokeMethod<void>(_method('arm'), {
         'directory': canonicalDirectory,
       });
 
@@ -171,7 +182,7 @@ class SitePdfWebDownloadSession {
       while (clock.elapsed < const Duration(minutes: 12)) {
         _checkCancelled();
 
-        final raw = await _channel.invokeMethod<Object?>('snapshot');
+        final raw = await _channel.invokeMethod<Object?>(_method('snapshot'));
         final snapshot = SitePdfWebDownloadSnapshot.parse(raw);
 
         _checkCancelled();
@@ -210,7 +221,7 @@ class SitePdfWebDownloadSession {
       throw const SitePdfWebDownloadException('PDFの受け取り時間を超えました。自動再試行はしません。');
     } on MissingPluginException {
       throw const SitePdfWebDownloadException(
-        'Windowsのダウンロード受信処理が見つかりません。'
+        'この端末のダウンロード受信処理が見つかりません。'
         'アプリを完全終了し、ビルドし直してください。',
       );
     } on PlatformException catch (error) {
@@ -224,7 +235,7 @@ class SitePdfWebDownloadSession {
 
       throw const SitePdfWebDownloadException(
         'WebViewのダウンロード受信を開始できませんでした。'
-        'WebView2 Runtimeと保存先を確認してください。',
+        '対応OS・WebView・保存先を確認してください。',
       );
     } finally {
       await cancel();

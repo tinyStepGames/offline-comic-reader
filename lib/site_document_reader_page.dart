@@ -21,6 +21,9 @@ import 'services/site_pdf_entry_policy.dart';
 import 'services/site_pdf_page_support.dart';
 import 'services/site_pdf_web_download.dart';
 import 'services/site_pdf_file_import.dart';
+import 'services/site_pdf_ios_download_policy.dart';
+
+// site-pdf-ios-wkdownload-v1
 
 // site-pdf-mobile-entry-v1
 
@@ -368,8 +371,8 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
   }
 
   Future<void> _importNativePdf({bool automatic = false}) async {
-    // このMethodChannelの受信実装はWindows専用。
-    if (!Platform.isWindows) return;
+    // WindowsとiOSは、それぞれのWebView受信実装を使う。
+    if (!Platform.isWindows && !Platform.isIOS) return;
 
     if (!mounted ||
         _nativeImporting ||
@@ -455,9 +458,9 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
         p.join(support.path, 'native-webview-pdf-v1'),
       );
 
-      final currentSession = SitePdfWebDownloadSession(
-        viewId: viewId.toString(),
-      );
+      final currentSession = Platform.isIOS
+          ? SitePdfWebDownloadSession.ios(viewId: viewId.toString())
+          : SitePdfWebDownloadSession(viewId: viewId.toString());
       session = currentSession;
       _nativeSession = currentSession;
 
@@ -841,10 +844,16 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
       }
     },
     shouldOverrideUrlLoading: (controller, action) async {
-      final allowed = allowsSiteDocumentNavigation(
-        action.request.url?.toString(),
-        mainFrame: action.isForMainFrame,
-      );
+      final allowed =
+          allowsSiteDocumentNavigation(
+            action.request.url?.toString(),
+            mainFrame: action.isForMainFrame,
+          ) ||
+          (Platform.isIOS &&
+              _isActive(windowId) &&
+              _nativeImporting &&
+              _nativeSession != null &&
+              isSitePdfViewerBlobUrl(action.request.url?.toString()));
 
       _diagnostics.add(
         'navigation '
@@ -966,7 +975,7 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
 
       // 正規の読書ページで受信待機だけを開始する。
       // 読む・Downloadの自動クリックは行わない。
-      if (Platform.isWindows &&
+      if ((Platform.isWindows || Platform.isIOS) &&
           windowId != null &&
           isSitePdfViewerPage(url?.toString()) &&
           !_nativeImporting &&
@@ -1068,11 +1077,15 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
                   : () => unawaited(_importDevicePdf()),
               icon: const Icon(Icons.file_open_outlined),
             ),
-          if (Platform.isWindows && _prepared && readerIds.isNotEmpty)
+          if ((Platform.isWindows || Platform.isIOS) &&
+              _prepared &&
+              readerIds.isNotEmpty)
             IconButton(
               tooltip: 'サイトのDownloadをアプリで受け取る',
               onPressed:
-                  _nativeTarget == null || _nativeImporting || _savedPickerBusy
+                  (_nativeTarget == null && !Platform.isIOS) ||
+                      _nativeImporting ||
+                      _savedPickerBusy
                   ? null
                   : () => unawaited(_importNativePdf()),
               icon: const Icon(Icons.picture_as_pdf_outlined),
