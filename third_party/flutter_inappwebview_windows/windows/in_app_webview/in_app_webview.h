@@ -20,6 +20,7 @@
 #include "in_app_webview_settings.h"
 #include "user_content_controller.h"
 #include "webview_channel_delegate.h"
+#include "site_pdf_download_bridge.h"
 
 #include <WebView2EnvironmentOptions.h>
 
@@ -197,6 +198,8 @@ namespace flutter_inappwebview_plugin
     bool isLoading_ = false;
     std::string pageFrameId_;
     std::map<std::string, std::pair<wil::com_ptr<ICoreWebView2DevToolsProtocolEventReceiver>, EventRegistrationToken>> devToolsProtocolEventListener_ = {};
+
+    std::unique_ptr<SitePdfDownloadBridge> sitePdfDownloadBridge_;
 
     void registerEventHandlers();
     void registerSurfaceEventHandlers();

@@ -181,6 +181,10 @@ namespace flutter_inappwebview_plugin
     }
     channelDelegate = channelName.has_value() ? std::make_unique<WebViewChannelDelegate>(this, plugin->registrar->messenger(), channelName.value()) :
       std::make_unique<WebViewChannelDelegate>(this, plugin->registrar->messenger());
+
+    // site-pdf-webview-download-v1
+    sitePdfDownloadBridge_ = std::make_unique<SitePdfDownloadBridge>(
+      webView.get(), plugin->registrar->messenger(), variant_to_string(id));
   }
 
   void InAppWebView::prepare(const InAppWebViewCreationParams& params)
@@ -1866,6 +1870,7 @@ namespace flutter_inappwebview_plugin
   InAppWebView::~InAppWebView()
   {
     debugLog("dealloc InAppWebView");
+    sitePdfDownloadBridge_.reset();
     userContentController = nullptr;
     if (webView) {
       failedLog(webView->Stop());

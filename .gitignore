@@ -56,3 +56,6 @@ refactor-input.txt
 *.jks
 *.keystore
 key.properties
+
+# Local timestamped diagnostic snapshots
+/*-current-20??????-??????-???.txt

@@ -3,14 +3,21 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'services/inspector_navigation_policy.dart';
+import 'inspector_operation_bar.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'services/html_probe.dart';
+import 'services/pdftoshokan_link_capture.dart';
 import 'services/selector_check.dart';
 import 'inspector_dom_tree.dart';
 import 'inspector_tabs.dart';
+import 'inspector_copyable_text.dart';
+import 'inspector_selector_editor.dart';
+import 'services/computed_background_capture.dart';
 
 class VisualPick {
   const VisualPick({
@@ -28,7 +35,8 @@ class VisualPick {
 
 /// 外部ページにネイティブ操作のハンドラーを公開しない。
 /// アプリから選択結果だけを読み取る。
-const _pickerScript = r'''
+final _pickerScript =
+    r'''
 (() => {
   if (window.__ocrPicker) return;
   let enabled = false;
@@ -280,6 +288,7 @@ const _pickerScript = r'''
 
     // 選択した本人は、候補が多数一致しても必ず表示対象に含める。
     if (selected &&
+        nodes.includes(selected) &&
         selected.isConnected &&
         (!scopeSelector || scopeOf(selected)) &&
         !marked.includes(selected)) {
@@ -458,11 +467,17 @@ const _pickerScript = r'''
     if (scopeSelector && el === root) {
       proposals = [''];
     } else {
-      proposals = [strong(el), simple(el)];
+      // 狭い候補と広い候補を両方残す。
+      proposals = [
+        strong(el),
+        simple(el),
+        el.tagName.toLowerCase()
+      ];
 
       if (el.parentElement && el.parentElement !== root) {
         proposals.push(
-          strong(el.parentElement) + ' > ' + strong(el)
+          strong(el.parentElement) + ' > ' + strong(el),
+          strong(el.parentElement) + ' > ' + el.tagName.toLowerCase()
         );
       }
 
@@ -471,7 +486,10 @@ const _pickerScript = r'''
            ancestor && ancestor !== root && depth < 5;
            ancestor = ancestor.parentElement, depth++) {
         if (ancestor.id) {
-          proposals.push(strong(ancestor) + ' ' + strong(el));
+          proposals.push(
+            strong(ancestor) + ' ' + strong(el),
+            strong(ancestor) + ' ' + el.tagName.toLowerCase()
+          );
           break;
         }
       }
@@ -479,7 +497,44 @@ const _pickerScript = r'''
       proposals.push(path(el, root));
     }
 
-    proposals = proposals
+    // background-child-candidates-v1
+    // 背景画像を持つ直接の子がある場合は、その子を選べる候補も追加する。
+    // 既存の先頭候補や選択要素自体は、自動では変更しない。
+    const backgroundChildren = [...el.children].filter(
+      child => !!ocrComputedBackgroundUrl(child)
+    );
+
+    if ((!fieldKey || fieldKey === 'thumbnail') &&
+        backgroundChildren.length &&
+        el !== root) {
+      const tag = el.tagName.toLowerCase();
+
+      proposals.push(tag + ' > *');
+
+      if (el.parentElement && el.parentElement !== root) {
+        const parent = el.parentElement;
+
+        proposals.push(strong(parent) + ' > ' + tag + ' > *');
+
+        const parentClasses = [...parent.classList]
+          .filter(value =>
+            value.length < 50 &&
+            safeName(value) &&
+            !/\d{5}/.test(value)
+          )
+          .slice(0, 2);
+
+        if (parentClasses.length) {
+          proposals.push(
+            parentClasses.map(value => '.' + value).join('') +
+            ' > ' + tag + ' > *'
+          );
+        }
+      }
+    }
+
+    // 同じ候補で表示枠を消費しないよう、上限を適用する前に重複を除く。
+    proposals = [...new Set(proposals)]
       .filter(selector => selector.length <= 8192)
       .slice(0, 10);
     for (const selector of [...new Set(proposals)]) {
@@ -498,8 +553,14 @@ const _pickerScript = r'''
       if (el.hasAttribute(key)) attrs[key] = el.getAttribute(key).slice(0, 2000);
     }
 
+    const backgroundUrl = ocrComputedBackgroundUrl(el);
+    if (backgroundUrl) {
+      attrs['data-ocr-background-url'] = backgroundUrl.slice(0, 2000);
+    }
+
     snapshot = {
       sequence: ++sequence,
+      backgroundChildCount: backgroundChildren.length,
       tag: el.tagName.toLowerCase(),
       text: (el.textContent || '').trim().slice(0, 1000),
       html: el.outerHTML.slice(0, 6000),
@@ -517,7 +578,12 @@ const _pickerScript = r'''
     if (event.target instanceof Element) describe(event.target);
   }, true);
 
+  __OCR_BACKGROUND_HELPER__
+
   window.__ocrPicker = {
+    inspectSelector(selector) {
+      return JSON.stringify({count: scopedNodes(selector).length});
+    },
     tree: treeSnapshot,
     selectTree,
     configureScope(selector, key) {
@@ -548,15 +614,21 @@ const _pickerScript = r'''
     child() {
       if (selected && selected.firstElementChild) describe(selected.firstElementChild);
     },
-    capture() {
+    capture(selector) {
       restore();
-      const source = document.documentElement.outerHTML;
+      const source = ocrCaptureBackgroundHtml(
+        scopeSelector || selector || 'html'
+      );
       if (source.length > 2000000) throw new Error('DOMが大きすぎます');
       return JSON.stringify({url: location.href, source});
     }
   };
 })();
-''';
+'''
+        .replaceFirst(
+          '__OCR_BACKGROUND_HELPER__',
+          computedBackgroundCaptureScript,
+        );
 
 class ElementInspectorPage extends StatefulWidget {
   const ElementInspectorPage({
@@ -581,7 +653,15 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
   Uri? _initial;
   bool _prepared = false;
   bool _ready = false;
-  bool _selecting = true;
+  // inspector-auth-stage1-v1
+  bool _selecting = false;
+  bool _switching = false;
+  bool _mainLoadError = false;
+  // inspector-selection-background-v1
+  bool _linkProbeArmed = false;
+  String? _linkProbeStart;
+  Timer? _linkProbeTimer;
+  final _navigationDiagnostic = InspectorNavigationDiagnostics();
   bool _polling = false;
   bool _capturing = false;
   int _sequence = -1;
@@ -699,6 +779,8 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
                 ? 'data-src'
                 : attrs.containsKey('src')
                 ? 'src'
+                : attrs.containsKey('data-ocr-background-url')
+                ? 'data-ocr-background-url'
                 : attrs.containsKey('style')
                 ? 'style'
                 : 'src';
@@ -759,21 +841,354 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
   }
 
   Future<void> _toggle() async {
-    if (!_ready) return;
+    final controller = _controller;
+    if (controller == null || _switching || _capturing) return;
+
+    final document = _treeDocument;
     final next = !_selecting;
 
+    bool current() =>
+        mounted &&
+        document == _treeDocument &&
+        identical(controller, _controller);
+
+    setState(() => _switching = true);
+
     try {
-      await _eval('window.__ocrPicker?.enable($next)');
-      if (mounted) {
+      if (next) {
+        await controller.evaluateJavascript(source: _pickerScript);
+        if (!current()) return;
+
+        await controller.evaluateJavascript(
+          source: 'window.__ocrPicker.enable(false)',
+        );
+        if (!current()) return;
+
+        await controller.evaluateJavascript(
+          source:
+              'window.__ocrPicker.configureScope('
+              '${jsonEncode(widget.groupSelector)},'
+              '${jsonEncode(widget.fieldKey)})',
+        );
+        if (!current()) return;
+
+        await controller.evaluateJavascript(
+          source: 'window.__ocrPicker.enable(true)',
+        );
+      } else {
+        await controller.evaluateJavascript(
+          source: 'window.__ocrPicker?.enable(false)',
+        );
+      }
+
+      if (!current()) return;
+
+      setState(() {
+        _selecting = next;
+        _ready = next;
+        _selected = null;
+        _sequence = -1;
+        _selector = '';
+        _status = next
+            ? '要素選択中です。調べたい部分をクリックしてください'
+            : '通常操作・認証モードです。ページ上の操作ができます';
+      });
+    } catch (_) {
+      if (current()) {
         setState(() {
-          _selecting = next;
-          _status = next
-              ? '調べたい部分をタップ／クリックしてください'
-              : '通常操作モードです。リンク移動・スクロールができます';
+          _selecting = false;
+          _ready = false;
+          _selected = null;
+          _selector = '';
+          _status =
+              '選択機能を切り替えられませんでした。'
+              '認証と目的のページの表示を確認してください。'
+              '操作できない場合は再読み込みしてください。';
         });
       }
-    } catch (error) {
-      if (mounted) setState(() => _status = '切り替えできませんでした：$error');
+    } finally {
+      if (current()) setState(() => _switching = false);
+    }
+  }
+
+  Future<void> _reloadInspector() async {
+    final controller = _controller;
+    if (controller == null || _capturing || _switching) return;
+
+    setState(() {
+      _ready = false;
+      _selecting = false;
+      _selected = null;
+      _selector = '';
+      _status = '通常操作・認証モードで再読み込みします';
+    });
+
+    try {
+      // ページ読み込みで既存の選択スクリプトも破棄される。
+      await controller.reload();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _status = '再読み込みできませんでした');
+      }
+    }
+  }
+
+  void _showInspectorDiagnostic() {
+    final report = _navigationDiagnostic.report(
+      selecting: _selecting,
+      ready: _ready,
+      mainLoadError: _mainLoadError,
+    );
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('要素検査・認証診断'),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(child: SelectableText(report)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => unawaited(_copyInspectorDiagnostic(report)),
+            child: const Text('診断をコピー'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('閉じる'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _copyInspectorDiagnostic(String report) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: report));
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('診断をコピーしました')));
+    } catch (_) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('診断をコピーできませんでした')));
+    }
+  }
+
+  Future<void> _editSelector() async {
+    final controller = _controller;
+    if (controller == null || !_ready || _capturing || _selected == null) {
+      return;
+    }
+
+    final document = _treeDocument;
+    final sequence = _sequence;
+
+    bool current() =>
+        mounted &&
+        _ready &&
+        document == _treeDocument &&
+        sequence == _sequence &&
+        identical(controller, _controller);
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (_) => InspectorSelectorEditor(
+        initialSelector: _selector,
+        onCheck: (selector) async {
+          if (!current()) throw StateError('選択が変更されました');
+
+          final raw = await controller.evaluateJavascript(
+            source:
+                'window.__ocrPicker.inspectSelector(${jsonEncode(selector)})',
+          );
+
+          if (!current() || raw is! String) {
+            throw StateError('ページまたは選択が変更されました');
+          }
+
+          final decoded = jsonDecode(raw);
+          if (decoded is! Map ||
+              decoded['count'] is! int ||
+              (decoded['count'] as int) < 0) {
+            throw const FormatException('一致件数を取得できませんでした');
+          }
+
+          return decoded['count'] as int;
+        },
+      ),
+    );
+
+    if (!current() || result == null) return;
+
+    final checked = checkedInspectorSelector(result);
+    final raw = await controller.evaluateJavascript(
+      source: 'window.__ocrPicker.inspectSelector(${jsonEncode(checked)})',
+    );
+
+    if (!current() || raw is! String) return;
+
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map || decoded['count'] is! int) return;
+
+    final count = decoded['count'] as int;
+    if (count == 0) {
+      setState(() => _status = '要素が更新され、一致0件になりました');
+      return;
+    }
+
+    final previous = (_selected!['candidates'] as List)
+        .map((value) => Map<String, dynamic>.from(value as Map))
+        .where((value) => value['selector'] != checked)
+        .take(9)
+        .toList();
+
+    setState(() {
+      _selected = {
+        ..._selected!,
+        'candidates': [
+          {'selector': checked, 'count': count},
+          ...previous,
+        ],
+      };
+      _selector = checked;
+      _status = '入力したセレクター：$count件一致。抽出確認で最終確認してください';
+    });
+
+    await controller.evaluateJavascript(
+      source: 'window.__ocrPicker.highlight(${jsonEncode(checked)})',
+    );
+  }
+
+  Future<void> _toggleLinkProbe() async {
+    if (_linkProbeArmed) {
+      _linkProbeTimer?.cancel();
+      setState(() {
+        _linkProbeArmed = false;
+        _status = 'リンク先の確認を中止しました';
+      });
+      return;
+    }
+
+    final controller = _controller;
+    if (controller == null || _capturing || _switching) return;
+
+    // クリックを横取りする要素選択を、先に解除する。
+    if (_selecting) await _toggle();
+
+    if (!mounted || _selecting || !identical(controller, _controller)) {
+      return;
+    }
+
+    final currentUrl = await controller.getUrl();
+    if (!mounted || !identical(controller, _controller)) return;
+
+    _linkProbeStart = currentUrl?.toString();
+    _linkProbeTimer?.cancel();
+
+    setState(() {
+      _linkProbeArmed = true;
+      _status =
+          'リンク先確認中：目的の作品を1回クリックしてください。'
+          '次の別ページへの同一サイト内遷移を候補として取得します。';
+    });
+
+    _linkProbeTimer = Timer(const Duration(seconds: 30), () {
+      if (!mounted || !_linkProbeArmed) return;
+
+      setState(() {
+        _linkProbeArmed = false;
+        _status =
+            'リンク先確認を終了しました。'
+            '遷移が取得できない方式の可能性もあります。';
+      });
+    });
+  }
+
+  bool _interceptLinkProbe(String? value) {
+    if (!_linkProbeArmed || value == null || _initial == null) return false;
+
+    try {
+      final target = htmlProbeUri(value);
+      final start = _linkProbeStart;
+
+      if (target.origin != _initial!.origin) return false;
+      if (start != null && target == htmlProbeUri(start)) return false;
+
+      _linkProbeTimer?.cancel();
+
+      setState(() {
+        _linkProbeArmed = false;
+        _status = '移動先候補を取得しました。ページ移動は停止しました。';
+      });
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_showObservedLink(target.toString()));
+      });
+
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _showObservedLink(String value) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('取得した移動先候補'),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(value),
+                const SizedBox(height: 12),
+                const Text(
+                  'クリック後に発生した次の同一サイト内遷移です。'
+                  '自動転送の可能性もあるため、目的の作品か確認してください。\n\n'
+                  'これは1件の確認結果です。'
+                  '一覧全件のリンクルールとして自動保存はしません。\n'
+                  'URLをコピーする場合は、クエリ等に非公開情報がないか確認してください。',
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => unawaited(_copyObservedLink(value)),
+            child: const Text('URLをコピー'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('閉じる'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _copyObservedLink(String value) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('移動先候補をコピーしました')));
+    } catch (_) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('コピーできませんでした')));
     }
   }
 
@@ -805,7 +1220,9 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
     setState(() => _capturing = true);
 
     try {
-      final raw = await _eval('window.__ocrPicker.capture()');
+      final raw = await _eval(
+        'window.__ocrPicker.capture(${jsonEncode(selectedSelector)})',
+      );
 
       if (raw is! String || raw.length > 2200000) {
         throw const FormatException('表示後DOMを取得できないか、大きすぎます');
@@ -818,7 +1235,10 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
         throw const FormatException('最初のページと異なる接続先です');
       }
 
-      final source = data['source'] as String;
+      final source = normalizePdftoshokanWorkLinks(
+        data['source'] as String,
+        pageUri: uri,
+      ); // pdftoshokan-link-capture-v1
       final bytes = utf8.encode(source).length;
 
       if (bytes > HtmlProbeClient.maxBytes) {
@@ -989,6 +1409,7 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
 
   @override
   void dispose() {
+    _linkProbeTimer?.cancel();
     _timer?.cancel();
     // WebView本体はWidget側が破棄する。
     super.dispose();
@@ -1007,7 +1428,9 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
               .toList();
 
     return ListView(
-      key: const PageStorageKey('inspector-selection-details'),
+      key: PageStorageKey(
+        'inspector-selection-details-$_treeDocument:$_sequence',
+      ), // inspector-copyable-details-v2
       padding: const EdgeInsets.all(16),
       children: [
         if (_status.isNotEmpty) Text(_status),
@@ -1038,7 +1461,33 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
             ],
           ),
           const SizedBox(height: 16),
+          if ((selected['backgroundChildCount'] as int? ?? 0) > 0)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: Text(
+                '背景画像は、選択した要素の直接の子要素に見つかりました。'
+                '表紙を取得する場合は「> *」で終わる候補と'
+                '「背景画像URL（表示後HTML）」を確認してください。\n'
+                '作品1件分のまとまりには、タイトルやリンクも含む親要素を使ってください。',
+                style: TextStyle(fontSize: 12, color: Colors.orangeAccent),
+              ),
+            ),
           const Text('セレクター候補'),
+          const Text(
+            'articleなどの広い候補は、一覧のまとまり向けです。'
+            '件数と青い表示範囲を確認してください。',
+            style: TextStyle(fontSize: 12),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _ready && !_capturing && !_switching
+                  ? _editSelector
+                  : null,
+              icon: const Icon(Icons.edit_outlined),
+              label: const Text('セレクターを入力・件数確認'),
+            ),
+          ),
           for (final candidate in candidates)
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -1086,6 +1535,10 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
               DropdownMenuItem(value: 'href', child: Text('リンク：href')),
               DropdownMenuItem(value: 'src', child: Text('画像：src')),
               DropdownMenuItem(value: 'data-src', child: Text('画像：data-src')),
+              DropdownMenuItem(
+                value: 'data-ocr-background-url',
+                child: Text('背景画像URL（表示後HTML）'),
+              ),
               DropdownMenuItem(value: 'style', child: Text('style属性')),
               DropdownMenuItem(value: 'id', child: Text('id属性')),
             ],
@@ -1105,15 +1558,32 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
             '表示DOMの一致件数と、実際のHTML抽出結果は異なる場合があります。'
             '反映前に従来の抽出確認を行います。',
           ),
+          if (_value == 'data-ocr-background-url') ...[
+            const SizedBox(height: 8),
+            const Text(
+              'ブラウザーが適用した背景画像を取得します。'
+              '通常HTMLだけの取得では利用できません。'
+              '疑似要素・複数背景の完全対応は対象外です。',
+              style: TextStyle(fontSize: 12),
+            ),
+          ],
+          if (widget.fieldKey == 'url' && !attrs.containsKey('href')) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'この要素には通常のhref属性がありません。'
+              '上部のリンクアイコンで移動先を確認できます。'
+              '確認したURLから全作品のリンクが自動生成されるわけではありません。',
+            ),
+          ],
           const Divider(height: 32),
           const Text('テキスト'),
-          SelectableText(selected['text'] as String? ?? ''),
+          InspectorCopyableText(selected['text'] as String? ?? ''),
           const SizedBox(height: 16),
           const Text('主な属性'),
           for (final entry in attrs.entries)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
-              child: SelectableText(
+              child: InspectorCopyableText(
                 '${entry.key} = ${entry.value}',
                 style: const TextStyle(fontFamily: 'monospace'),
               ),
@@ -1129,7 +1599,7 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
             title: const Text('選択要素のHTMLを見る'),
             subtitle: const Text('先頭6000文字まで'),
             children: [
-              SelectableText(
+              InspectorCopyableText(
                 selected['html'] as String? ?? '',
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
               ),
@@ -1146,11 +1616,33 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
       title: const Text('要素を調べる・選ぶ'),
       actions: [
         IconButton(
-          tooltip: _selecting ? '通常操作に切り替え' : '要素選択に切り替え',
-          onPressed: _ready ? _toggle : null,
-          icon: Icon(_selecting ? Icons.ads_click : Icons.pan_tool_alt),
+          tooltip: '通常操作モードで再読み込み',
+          onPressed: _controller == null || _capturing || _switching
+              ? null
+              : () => unawaited(_reloadInspector()),
+          icon: const Icon(Icons.refresh),
+        ),
+        IconButton(
+          tooltip: _linkProbeArmed ? 'リンク先確認を中止' : 'クリック先を確認',
+          onPressed: _controller == null || _capturing || _switching
+              ? null
+              : () => unawaited(_toggleLinkProbe()),
+          icon: Icon(_linkProbeArmed ? Icons.link_off : Icons.link),
+        ),
+        IconButton(
+          tooltip: '要素検査・認証診断',
+          onPressed: _showInspectorDiagnostic,
+          icon: const Icon(Icons.bug_report_outlined),
         ),
       ],
+      bottom: PreferredSize(
+        preferredSize: const Size.fromHeight(60),
+        child: InspectorOperationBar(
+          selecting: _selecting,
+          busy: _switching || _capturing,
+          onToggle: _controller == null ? null : () => unawaited(_toggle()),
+        ),
+      ),
     ),
     body: SafeArea(
       child: !_prepared
@@ -1178,32 +1670,44 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
                     incognito: true,
                   ),
                   onWebViewCreated: (controller) {
-                    _controller = controller;
+                    if (!mounted) return;
+                    setState(() => _controller = controller);
                     _timer = Timer.periodic(
                       const Duration(milliseconds: 400),
                       (_) => _poll(),
                     );
                   },
                   shouldOverrideUrlLoading: (controller, action) async {
-                    final url = action.request.url;
-                    final uri = url == null
-                        ? null
-                        : Uri.tryParse(url.toString());
+                    final value = action.request.url?.toString();
+                    final mainFrame = action.isForMainFrame;
 
-                    if (uri == null ||
-                        uri.scheme != 'https' ||
-                        uri.userInfo.isNotEmpty ||
-                        uri.origin != _initial!.origin) {
+                    if (mainFrame && _interceptLinkProbe(value)) {
                       return NavigationActionPolicy.CANCEL;
                     }
 
-                    if (_ready && _selecting && action.isForMainFrame) {
-                      return NavigationActionPolicy.CANCEL;
-                    }
+                    final allowed =
+                        InspectorNavigationPolicy(_initial.toString()).allows(
+                          value,
+                          mainFrame: mainFrame,
+                          selecting: _ready && _selecting,
+                        );
 
-                    return NavigationActionPolicy.ALLOW;
+                    _navigationDiagnostic.record(
+                      url: value,
+                      mainFrame: mainFrame,
+                      allowed: allowed,
+                    );
+
+                    return allowed
+                        ? NavigationActionPolicy.ALLOW
+                        : NavigationActionPolicy.CANCEL;
                   },
-                  onCreateWindow: (controller, action) async => false,
+
+                  onCreateWindow: (controller, action) async {
+                    _interceptLinkProbe(action.request.url?.toString());
+                    // 確認中でも新しいウィンドウ自体は作らない。
+                    return false;
+                  },
                   onPermissionRequest: (controller, request) async =>
                       PermissionResponse(
                         resources: request.resources,
@@ -1212,6 +1716,11 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
                   onLoadStart: (controller, url) {
                     if (!mounted) return;
                     setState(() {
+                      _selecting = false;
+                      _switching = false;
+                      _mainLoadError = false;
+                      _linkProbeArmed = false;
+                      _linkProbeTimer?.cancel();
                       _ready = false;
                       _treeDocument++;
                       _selected = null;
@@ -1221,48 +1730,26 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
                     });
                   },
                   onLoadStop: (controller, url) async {
-                    try {
-                      final current = url == null
-                          ? null
-                          : Uri.tryParse(url.toString());
+                    if (!mounted) return;
 
-                      if (current == null ||
-                          current.origin != _initial!.origin) {
-                        throw const FormatException('接続先が変わったため選択を中止しました');
-                      }
-
-                      await controller.evaluateJavascript(
-                        source: _pickerScript,
-                      );
-                      await controller.evaluateJavascript(
-                        source:
-                            'window.__ocrPicker.configureScope('
-                            '${jsonEncode(widget.groupSelector)},'
-                            '${jsonEncode(widget.fieldKey)})',
-                      );
-                      await controller.evaluateJavascript(
-                        source: 'window.__ocrPicker.enable($_selecting)',
-                      );
-
-                      if (mounted) {
-                        setState(() {
-                          _ready = true;
-                          _status = _selecting
-                              ? widget.groupSelector.isEmpty
-                                    ? '調べたい部分をタップ／クリックしてください'
-                                    : '青枠のまとまりの中から、この項目に使う部分を選んでください'
-                              : '通常操作モードです';
-                        });
-                      }
-                    } catch (error) {
-                      if (mounted) {
-                        setState(() => _status = '選択機能を準備できませんでした：$error');
-                      }
+                    // 認証中のDOMへ選択スクリプトを自動注入しない。
+                    // 読み込み完了イベントは認証成功の判定には使わない。
+                    // 選択開始後に遅れて届いたイベントでも選択状態を戻さない。
+                    if (!_selecting && !_switching) {
+                      setState(() {
+                        _status =
+                            '通常操作・認証モードです。'
+                            '目的のページが表示されたら「選択開始」を押してください';
+                      });
                     }
                   },
+
                   onReceivedError: (controller, request, error) {
                     if (request.isForMainFrame == true && mounted) {
-                      setState(() => _status = '読み込みエラー：${error.description}');
+                      setState(() {
+                        _mainLoadError = true;
+                        _status = 'ページの読み込みエラーがありました。診断を確認してください';
+                      });
                     }
                   },
                 );
@@ -1279,7 +1766,9 @@ class _ElementInspectorPageState extends State<ElementInspectorPage> {
                       : const Center(
                           child: Padding(
                             padding: EdgeInsets.all(24),
-                            child: Text('ページの読み込み完了後にツリーを表示します。'),
+                            child: Text(
+                              '通常操作・認証モードです。目的のページが表示されたら、上部の「選択開始」を押してください。',
+                            ),
                           ),
                         ),
                   details: _details(),

@@ -9,7 +9,11 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'services/html_probe.dart';
+import 'services/browse_web_session.dart';
+// browse-session-persistence-v1
+import 'services/inspector_navigation_policy.dart';
 import 'services/rendered_rule_capture.dart';
+import 'services/computed_background_capture.dart';
 import 'services/rendered_image_readiness.dart';
 
 class RenderedRulePage extends StatefulWidget {
@@ -20,6 +24,7 @@ class RenderedRulePage extends StatefulWidget {
     required this.groupSelector,
     required this.cancelToken,
     this.backgroundMode = false,
+    this.manualCapture = false,
     this.silentMode = false,
     this.imageAttribute,
     this.previewTitle = '',
@@ -31,6 +36,10 @@ class RenderedRulePage extends StatefulWidget {
   final String groupSelector;
   final CancelToken cancelToken;
   final bool backgroundMode;
+
+  // browse-auth-recovery-v1
+  /// 認証用に利用者が開くモード。自動取得はしない。
+  final bool manualCapture;
   final bool silentMode;
 
   /// 本文画像の取得時だけ指定。一覧取得の判定とは分離する。
@@ -65,6 +74,8 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
   @override
   void initState() {
     super.initState();
+    _auto = !widget.manualCapture;
+    _showBrowser = widget.manualCapture;
     _prepare();
 
     widget.cancelToken.whenCancel.then((_) {
@@ -96,12 +107,18 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
           throw StateError('Microsoft Edge WebView2 Runtimeが必要です');
         }
 
-        final support = await getApplicationSupportDirectory();
-        _environment = await WebViewEnvironment.create(
-          settings: WebViewEnvironmentSettings(
-            userDataFolder: p.join(support.path, 'rule-inspector-webview'),
-          ),
-        );
+        if (widget.manualCapture) {
+          _environment = await BrowseWebSession.environmentFor(
+            widget.allowedOrigin,
+          );
+        } else {
+          final support = await getApplicationSupportDirectory();
+          _environment = await WebViewEnvironment.create(
+            settings: WebViewEnvironmentSettings(
+              userDataFolder: p.join(support.path, 'rule-inspector-webview'),
+            ),
+          );
+        }
       }
 
       if (!mounted || _finished) return;
@@ -273,7 +290,8 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
   if (!document.querySelector($selector)) {
     throw new Error('一覧のまとまりが見つかりません');
   }
-  const source = document.documentElement.outerHTML;
+  $computedBackgroundCaptureScript
+  const source = ocrCaptureBackgroundHtml($selector);
   if (source.length > 2097152) {
     throw new Error('表示後HTMLが大きすぎます');
   }
@@ -511,7 +529,9 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
 
   Widget _buildBrowser(BuildContext context) => Scaffold(
     backgroundColor: Colors.black,
-    appBar: AppBar(title: const Text('ページを表示して一覧を取得')),
+    appBar: AppBar(
+      title: Text(widget.manualCapture ? 'ページを確認・認証' : 'ページを表示して一覧を取得'),
+    ),
     body: SafeArea(
       child: Column(
         children: [
@@ -523,7 +543,13 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
                 Text(_status),
                 const SizedBox(height: 6),
                 Text(
-                  widget.imageAttribute == null
+                  widget.manualCapture
+                      ? '必要な認証を行い、目的の一覧が表示されたことを確認してから'
+                            '「このページから取得」を押してください。'
+                            'Windowsでは認証状態をこの端末に保存し、'
+                            '次のページでも利用します。'
+                            '認証の自動操作は行いません。'
+                      : widget.imageAttribute == null
                       ? '自動取得は件数・HTMLサイズの安定で判断します。'
                             'ボタン操作が必要なら自動取得をOFFにしてください。'
                       : '自動取得は本文画像URLの件数・順序・内容の安定で判断します。'
@@ -532,9 +558,11 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('一覧が安定したら自動取得'),
+                  title: Text(
+                    widget.manualCapture ? 'この画面では自動取得しません' : '一覧が安定したら自動取得',
+                  ),
                   value: _auto,
-                  onChanged: _capturing
+                  onChanged: _capturing || widget.manualCapture
                       ? null
                       : (value) => setState(() {
                           _auto = value;
@@ -567,7 +595,7 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
                       supportMultipleWindows: true,
                       allowFileAccessFromFileURLs: false,
                       allowUniversalAccessFromFileURLs: false,
-                      incognito: true,
+                      incognito: !(Platform.isWindows && widget.manualCapture),
                     ),
                     onWebViewCreated: (controller) {
                       _controller = controller;
@@ -577,6 +605,19 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
                       );
                     },
                     shouldOverrideUrlLoading: (controller, action) async {
+                      if (widget.manualCapture) {
+                        final allowed = InspectorNavigationPolicy(widget.url)
+                            .allows(
+                              action.request.url?.toString(),
+                              mainFrame: action.isForMainFrame,
+                              selecting: false,
+                            );
+
+                        return allowed
+                            ? NavigationActionPolicy.ALLOW
+                            : NavigationActionPolicy.CANCEL;
+                      }
+
                       final url = action.request.url;
                       final uri = url == null
                           ? null

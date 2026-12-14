@@ -28,6 +28,10 @@ environment:
 # the latest version available on pub.dev. To see which dependencies have newer
 # versions available, run `flutter pub outdated`.
 dependencies:
+  # Native local PDF reader: stage 1.
+  pdfrx: 2.2.24
+  file_selector: 1.1.0
+
   flutter:
     sdk: flutter
 

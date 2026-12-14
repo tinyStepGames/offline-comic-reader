@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'html_probe.dart';
+import 'pdftoshokan_link_capture.dart';
 
 HtmlProbePage decodeRenderedRulePage(
   String raw, {
@@ -22,7 +23,10 @@ HtmlProbePage decodeRenderedRulePage(
     throw const FormatException('設定した取得元とは異なるページです');
   }
 
-  final source = decoded['source'] as String;
+  final source = normalizePdftoshokanWorkLinks(
+    decoded['source'] as String,
+    pageUri: uri,
+  ); // pdftoshokan-link-capture-v1
   final bytes = utf8.encode(source).length;
 
   if (bytes > HtmlProbeClient.maxBytes) {

@@ -9,8 +9,12 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'html_probe.dart';
+import 'browse_web_session.dart';
+import 'inspector_navigation_policy.dart';
+// browse-session-persistence-v1
 import 'rendered_list_readiness.dart';
 import 'rendered_rule_capture.dart';
+import 'computed_background_capture.dart';
 
 /// ダウンロード専用。Navigatorや画面のBuildContextを使用しない。
 Future<HtmlProbePage> fetchRenderedDownloadPage(
@@ -19,12 +23,14 @@ Future<HtmlProbePage> fetchRenderedDownloadPage(
   required String allowedOrigin,
   required String groupSelector,
   bool fastForLists = false,
+  bool persistBrowseSession = false,
 }) async {
   if (cancelToken.isCancelled) {
     throw StateError('保存を中断しました');
   }
 
   final target = htmlProbeUri(input);
+  final useBrowseSession = persistBrowseSession && Platform.isWindows;
 
   if (target.origin != allowedOrigin) {
     throw const FormatException('取得元が一致しません');
@@ -91,7 +97,9 @@ Future<HtmlProbePage> fetchRenderedDownloadPage(
 
     if (Platform.isWindows) {
       // Windows用の環境はアプリ起動中に再利用する。
-      environment = await guarded(_DownloadWebViewEnvironment.get());
+      environment = useBrowseSession
+          ? await guarded(BrowseWebSession.environmentFor(allowedOrigin))
+          : await guarded(_DownloadWebViewEnvironment.get());
     }
 
     environmentMs = totalClock.elapsedMilliseconds;
@@ -121,12 +129,24 @@ Future<HtmlProbePage> fetchRenderedDownloadPage(
         supportMultipleWindows: true,
         allowFileAccessFromFileURLs: false,
         allowUniversalAccessFromFileURLs: false,
-        incognito: true,
+        incognito: !useBrowseSession,
       ),
       onWebViewCreated: (controller) {
         if (!created.isCompleted) created.complete(controller);
       },
       shouldOverrideUrlLoading: (controller, action) async {
+        if (useBrowseSession) {
+          final permit = InspectorNavigationPolicy(input).allows(
+            action.request.url?.toString(),
+            mainFrame: action.isForMainFrame,
+            selecting: false,
+          );
+
+          return permit
+              ? NavigationActionPolicy.ALLOW
+              : NavigationActionPolicy.CANCEL;
+        }
+
         return allowed(action.request.url)
             ? NavigationActionPolicy.ALLOW
             : NavigationActionPolicy.CANCEL;
@@ -299,7 +319,8 @@ function ocrListFingerprint(nodes) {
     throw new Error('本文画像が見つかりません');
   }
 
-  const source = root.outerHTML;
+  $computedBackgroundCaptureScript
+  const source = ocrCaptureBackgroundHtml($selector);
   if (source.length > 2097152) {
     throw new Error('表示後HTMLが大きすぎます');
   }
