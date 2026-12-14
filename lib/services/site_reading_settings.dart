@@ -2,7 +2,10 @@ import 'dart:convert';
 
 import 'html_probe.dart';
 import 'list_extraction_rule.dart';
+import 'site_document_policy.dart';
 import 'video_source.dart';
+
+// site-pdf-document-mode-v1
 
 enum SiteReadingMode { chapters, direct, details }
 
@@ -14,6 +17,16 @@ extension SiteReadingModeLabel on SiteReadingMode {
   };
 }
 
+enum SiteDocumentMode { automatic, images, sitePdf }
+
+extension SiteDocumentModeLabel on SiteDocumentMode {
+  String get label => switch (this) {
+    SiteDocumentMode.automatic => '既存動作を維持',
+    SiteDocumentMode.images => '通常の画像・動画方式',
+    SiteDocumentMode.sitePdf => 'サイトPDF方式（特殊対応）',
+  };
+}
+
 /// サイトの開き方と、チャプターなし詳細画面の設定。
 ///
 /// 個人の閲覧位置や履歴は含めない。
@@ -21,12 +34,17 @@ extension SiteReadingModeLabel on SiteReadingMode {
 class SiteReadingSettings {
   const SiteReadingSettings({
     this.mode = SiteReadingMode.chapters,
+    this.documentMode = SiteDocumentMode.automatic,
     this.detailsRule,
     this.readLink,
     this.video,
   });
 
   final SiteReadingMode mode;
+  final SiteDocumentMode documentMode;
+
+  bool get hasExplicitDocumentMode =>
+      documentMode != SiteDocumentMode.automatic;
 
   /// チャプター一覧とは独立した作品詳細ルール。
   ///
@@ -43,13 +61,23 @@ class SiteReadingSettings {
   SiteReadingSettings withVideo(VideoSourceSettings? value) =>
       SiteReadingSettings(
         mode: mode,
+        documentMode: documentMode,
         detailsRule: detailsRule,
         readLink: readLink,
         video: value,
       );
 
   void validate() {
+    if (documentMode == SiteDocumentMode.sitePdf &&
+        (mode != SiteReadingMode.chapters || video != null)) {
+      throw const FormatException(
+        'サイトPDF方式はチャプター一覧方式で使用します。'
+        '動画設定との併用はできません。',
+      );
+    }
+
     video?.validate();
+
     final rule = detailsRule;
     final link = readLink;
 
@@ -80,7 +108,6 @@ class SiteReadingSettings {
         throw const FormatException('読むリンクの設定が不正です');
       }
 
-      // 属性名・セレクター長・正規表現等は既存の検証を再利用する。
       final fields = defaultListFields();
       fields['url'] = link;
 
@@ -98,6 +125,15 @@ class SiteReadingSettings {
 
   void validateFor(Iterable<ListExtractionRule> rules) {
     validate();
+
+    if (documentMode == SiteDocumentMode.sitePdf) {
+      for (final rule in rules) {
+        if (htmlProbeUri(rule.pageUrl).origin != siteDocumentOrigin) {
+          throw const FormatException('このサイトPDF方式は、確認済みサイト専用です。');
+        }
+      }
+    }
+
     video?.validateFor(rules.map((rule) => rule.pageUrl));
 
     final detail = detailsRule;
@@ -113,20 +149,26 @@ class SiteReadingSettings {
   }
 
   Map<String, dynamic> toJson() => {
-    'version': video == null ? 1 : (video!.usesSitePlayer ? 3 : 2),
+    'version': hasExplicitDocumentMode
+        ? 4
+        : video == null
+        ? 1
+        : (video!.usesSitePlayer ? 3 : 2),
     'mode': mode.name,
+    if (hasExplicitDocumentMode) 'documentMode': documentMode.name,
     if (video != null) 'video': video!.toJson(),
     if (detailsRule != null) 'detailsRule': detailsRule!.toJson(),
     if (readLink != null) 'readLink': readLink!.toJson(),
   };
 
   factory SiteReadingSettings.fromJson(Map<String, dynamic> data) {
-    if (!const [1, 2, 3].contains(data['version']) ||
+    if (!const [1, 2, 3, 4].contains(data['version']) ||
         data['mode'] is! String ||
         data.keys.any(
           (key) => !const {
             'version',
             'mode',
+            'documentMode',
             'detailsRule',
             'readLink',
             'video',
@@ -136,8 +178,21 @@ class SiteReadingSettings {
     }
 
     if (data['video'] != null &&
-        (!const [2, 3].contains(data['version']) || data['video'] is! Map)) {
+        (!const [2, 3, 4].contains(data['version']) || data['video'] is! Map)) {
       throw const FormatException('動画設定には開き方設定バージョン2が必要です');
+    }
+
+    if (data.containsKey('documentMode') &&
+        (data['version'] != 4 || data['documentMode'] is! String)) {
+      throw const FormatException('読み取り方式には開き方設定バージョン4が必要です。');
+    }
+
+    final documentModes = SiteDocumentMode.values.where(
+      (mode) => mode.name == (data['documentMode'] ?? 'automatic'),
+    );
+
+    if (documentModes.length != 1) {
+      throw const FormatException('読み取り方式の値が不正です。');
     }
 
     final matching = SiteReadingMode.values.where(
@@ -152,6 +207,7 @@ class SiteReadingSettings {
 
     final settings = SiteReadingSettings(
       mode: matching.single,
+      documentMode: documentModes.single,
       video: data['video'] == null
           ? null
           : VideoSourceSettings.fromJson(
@@ -167,7 +223,8 @@ class SiteReadingSettings {
             ),
     );
 
-    if (settings.video?.usesSitePlayer == true && data['version'] != 3) {
+    if (settings.video?.usesSitePlayer == true &&
+        !const [3, 4].contains(data['version'])) {
       throw const FormatException('サイトプレーヤーには開き方設定バージョン3が必要です');
     }
 

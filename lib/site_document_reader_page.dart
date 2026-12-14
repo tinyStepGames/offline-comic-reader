@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path/path.dart' as p;
@@ -19,6 +20,9 @@ import 'services/site_document_windows.dart';
 import 'services/site_pdf_entry_policy.dart';
 import 'services/site_pdf_page_support.dart';
 import 'services/site_pdf_web_download.dart';
+import 'services/site_pdf_file_import.dart';
+
+// site-pdf-mobile-entry-v1
 
 // site-pdf-code-cleanup-v2
 // site-document-diagnostics-v1
@@ -103,8 +107,8 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
 
   Future<void> _prepare() async {
     try {
-      if (!Platform.isWindows) {
-        throw UnsupportedError('今回のサイト閲覧対応はWindows向けです。');
+      if (!Platform.isWindows && !Platform.isIOS && !Platform.isAndroid) {
+        throw UnsupportedError('このOSのサイトPDF閲覧には未対応です。');
       }
 
       if (!isSiteDocumentWorkUrl(widget.workUrl)) {
@@ -181,9 +185,9 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
         }
       }
 
-      final environment = await BrowseWebSession.environmentFor(
-        siteDocumentOrigin,
-      );
+      final environment = Platform.isWindows
+          ? await BrowseWebSession.environmentFor(siteDocumentOrigin)
+          : null;
 
       if (!mounted) return;
 
@@ -195,9 +199,11 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
       if (!mounted) return;
 
       setState(() {
-        _preparationError =
-            '閲覧画面を準備できませんでした。'
-            'Microsoft Edge WebView2 Runtimeと作品URLを確認してください。';
+        _preparationError = Platform.isWindows
+            ? '閲覧画面を準備できませんでした。'
+                  'Microsoft Edge WebView2 Runtimeと作品URLを確認してください。'
+            : '閲覧画面を準備できませんでした。'
+                  '作品URLと端末の空き容量を確認してください。';
       });
     }
   }
@@ -362,6 +368,9 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
   }
 
   Future<void> _importNativePdf({bool automatic = false}) async {
+    // このMethodChannelの受信実装はWindows専用。
+    if (!Platform.isWindows) return;
+
     if (!mounted ||
         _nativeImporting ||
         _savedPickerBusy ||
@@ -581,6 +590,108 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
     }
   }
 
+  Future<void> _importDevicePdf() async {
+    if (!mounted ||
+        _nativeImporting ||
+        _savedPickerBusy ||
+        _nativeFile != null) {
+      return;
+    }
+
+    setState(() {
+      _nativeImporting = true;
+      _nativeStatus = '端末のPDFを選択してください';
+    });
+
+    try {
+      final selected = await openFile(
+        acceptedTypeGroups: const [
+          XTypeGroup(
+            label: 'PDF',
+            extensions: ['pdf'],
+            mimeTypes: ['application/pdf'],
+            uniformTypeIdentifiers: ['com.adobe.pdf'],
+          ),
+        ],
+      );
+
+      if (!mounted || selected == null) return;
+
+      setState(() => _nativeStatus = 'PDFをアプリへコピー中');
+
+      final store = await _savedStore();
+      final length = await selected.length();
+
+      if (!mounted) return;
+
+      final file = await importSitePdfStream(
+        store: store,
+        source: selected.openRead(),
+        expectedBytes: length,
+      );
+
+      if (!mounted) return;
+
+      var registrationFailed = false;
+
+      try {
+        await store.record(
+          workUrl: widget.workUrl,
+          workTitle: widget.title,
+          file: file,
+        );
+      } catch (_) {
+        registrationFailed = true;
+      }
+
+      if (!mounted) return;
+
+      if (!registrationFailed) {
+        await _confirmDownloadedVolumeRegistration(file);
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        _nativeFile = file;
+        _nativeStatus = '';
+      });
+
+      if (registrationFailed) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'PDFは保存しましたが、作品への登録に失敗しました。'
+              '次回は保存済みPDFの一覧から登録できます。',
+            ),
+          ),
+        );
+      }
+
+      _diagnostics.add('device-pdf native-reader-opened');
+    } on SavedSitePdfException catch (error) {
+      if (!mounted) return;
+      setState(() => _nativeStatus = error.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _nativeStatus =
+            '端末のPDFを読み込めませんでした。'
+            '元のファイルは変更・削除していません。';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _nativeImporting = false;
+          if (_nativeStatus == '端末のPDFを選択してください' ||
+              _nativeStatus == 'PDFをアプリへコピー中') {
+            _nativeStatus = '';
+          }
+        });
+      }
+    }
+  }
+
   Future<void> _copyDiagnostics() async {
     try {
       await Clipboard.setData(ClipboardData(text: _diagnostics.report));
@@ -715,6 +826,7 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
       supportMultipleWindows: true,
       useShouldOverrideUrlLoading: true,
       incognito: false,
+      sharedCookiesEnabled: Platform.isIOS,
     ),
     onWebViewCreated: (controller) {
       _diagnostics.add(
@@ -854,7 +966,8 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
 
       // 正規の読書ページで受信待機だけを開始する。
       // 読む・Downloadの自動クリックは行わない。
-      if (windowId != null &&
+      if (Platform.isWindows &&
+          windowId != null &&
           isSitePdfViewerPage(url?.toString()) &&
           !_nativeImporting &&
           !_savedPickerBusy &&
@@ -947,7 +1060,15 @@ class _SiteDocumentReaderPageState extends State<SiteDocumentReaderPage> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          if (_prepared && readerIds.isNotEmpty)
+          if (_prepared && !Platform.isWindows)
+            IconButton(
+              tooltip: '端末のPDFを選んで登録',
+              onPressed: _nativeImporting || _savedPickerBusy
+                  ? null
+                  : () => unawaited(_importDevicePdf()),
+              icon: const Icon(Icons.file_open_outlined),
+            ),
+          if (Platform.isWindows && _prepared && readerIds.isNotEmpty)
             IconButton(
               tooltip: 'サイトのDownloadをアプリで受け取る',
               onPressed:

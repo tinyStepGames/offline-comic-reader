@@ -16,7 +16,7 @@ import 'package:flutter/services.dart';
 
 import 'services/headless_download_page.dart';
 import 'services/browse_web_session.dart';
-import 'services/site_document_policy.dart';
+import 'services/site_pdf_mode_support.dart';
 import 'site_document_reader_page.dart';
 // site-document-reader-v1
 // browse-session-persistence-v1
@@ -410,10 +410,15 @@ class _RuleBrowsePageState extends State<RuleBrowsePage> {
         );
 
   bool get _canOpenSiteDocument =>
-      Platform.isWindows &&
       !_isWorks &&
       !usesRuleVideo(widget.navigationSite ?? widget.site) &&
-      isSiteDocumentWorkUrl(widget.targetUrl);
+      canUseSitePdfReader(
+        settings: (widget.navigationSite ?? widget.site).readingSettings,
+        workUrl: widget.targetUrl,
+        isWindows: Platform.isWindows,
+        isIOS: Platform.isIOS,
+        isAndroid: Platform.isAndroid,
+      );
 
   Future<void> _openSiteDocument({RuleBrowseItem? chapter}) async {
     if (!_canOpenSiteDocument || _busy || _openingItem) return;
@@ -499,11 +504,16 @@ class _RuleBrowsePageState extends State<RuleBrowsePage> {
               label: const Text('PDFを読む（巻選択）'),
             ),
             const SizedBox(height: 6),
-            const Text(
-              '下の巻一覧からも開けます。'
-              'サイトの読む操作後、上部のPDFアイコンから'
-              '取得できたPDFをアプリのリーダーで読めます。',
-              style: TextStyle(color: Colors.white60, fontSize: 12),
+            Text(
+              Platform.isWindows
+                  ? '下の巻一覧からも開けます。'
+                        'サイトの読む操作後、上部のPDFアイコンから'
+                        '取得できたPDFをアプリのリーダーで読めます。'
+                  : '下の巻一覧からPDF画面を開けます。'
+                        '端末に保存済みのPDFは、閲覧画面上部の'
+                        'ファイルアイコンから選び、作品・巻へ登録できます。'
+                        'サイトからの直接受信は未対応です。',
+              style: const TextStyle(color: Colors.white60, fontSize: 12),
             ),
           ],
           if (widget.targetUrl != null &&

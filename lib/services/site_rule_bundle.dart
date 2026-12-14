@@ -29,7 +29,9 @@ class SiteRuleBundle {
 
   Map<String, dynamic> toJson() => {
     'format': format,
-    'version': site.readingSettings?.video?.usesSitePlayer == true
+    'version': site.readingSettings?.hasExplicitDocumentMode == true
+        ? 8
+        : site.readingSettings?.video?.usesSitePlayer == true
         ? 7
         : site.mainTabTitle != SavedSiteRule.defaultMainTabTitle
         ? 6
@@ -124,7 +126,7 @@ class SiteRuleBundle {
       final data = Map<String, dynamic>.from(value);
 
       if (data['format'] != format ||
-          !const [1, 2, 3, 4, 5, 6, 7].contains(data['version']) ||
+          !const [1, 2, 3, 4, 5, 6, 7, 8].contains(data['version']) ||
           data.keys.any(
             (key) => !const {
               'format',
@@ -143,27 +145,27 @@ class SiteRuleBundle {
       }
 
       if (data.containsKey('tagNavigation') &&
-          !const [2, 3, 4, 5, 6, 7].contains(data['version'])) {
+          !const [2, 3, 4, 5, 6, 7, 8].contains(data['version'])) {
         throw const FormatException('タグ先設定を含む共有JSONにはバージョン2が必要です');
       }
 
       if (data.containsKey('searchSettings') &&
-          !const [3, 4, 5, 6, 7].contains(data['version'])) {
+          !const [3, 4, 5, 6, 7, 8].contains(data['version'])) {
         throw const FormatException('検索設定を含む共有JSONにはバージョン3が必要です');
       }
 
       if (data.containsKey('browseTabs') &&
-          !const [4, 5, 6, 7].contains(data['version'])) {
+          !const [4, 5, 6, 7, 8].contains(data['version'])) {
         throw const FormatException('タブ設定を含む共有JSONにはバージョン4が必要です');
       }
 
       if (data.containsKey('readingSettings') &&
-          !const [5, 6, 7].contains(data['version'])) {
+          !const [5, 6, 7, 8].contains(data['version'])) {
         throw const FormatException('開き方設定を含む共有JSONにはバージョン5が必要です');
       }
 
       if (data.containsKey('mainTabTitle') &&
-          !const [6, 7].contains(data['version'])) {
+          !const [6, 7, 8].contains(data['version'])) {
         throw const FormatException('先頭タブの名前を含む共有JSONにはバージョン6が必要です');
       }
 
@@ -187,8 +189,13 @@ class SiteRuleBundle {
       });
 
       if (checked.readingSettings?.video?.usesSitePlayer == true &&
-          data['version'] != 7) {
+          !const [7, 8].contains(data['version'])) {
         throw const FormatException('サイトプレーヤー設定を含む共有JSONにはバージョン7が必要です');
+      }
+
+      if (checked.readingSettings?.hasExplicitDocumentMode == true &&
+          data['version'] != 8) {
+        throw const FormatException('読み取り方式を含む共有JSONにはバージョン8が必要です。');
       }
 
       return SiteRuleBundle._(checked);

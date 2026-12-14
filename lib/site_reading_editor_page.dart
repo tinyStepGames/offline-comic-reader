@@ -28,6 +28,7 @@ class SiteReadingEditorPage extends StatefulWidget {
 class _SiteReadingEditorPageState extends State<SiteReadingEditorPage>
     with EditorUnsavedChanges<SiteReadingEditorPage> {
   late SiteReadingMode _mode;
+  late SiteDocumentMode _documentMode;
   late final TextEditingController _sample;
   late final TextEditingController _selector;
   late final TextEditingController _attribute;
@@ -53,6 +54,7 @@ class _SiteReadingEditorPageState extends State<SiteReadingEditorPage>
     final link = settings?.readLink;
 
     _mode = widget.site.readingMode;
+    _documentMode = settings?.documentMode ?? SiteDocumentMode.automatic;
     _details = settings?.detailsRule;
     _sample = TextEditingController(
       text:
@@ -84,6 +86,7 @@ class _SiteReadingEditorPageState extends State<SiteReadingEditorPage>
   @override
   String get editorSnapshot => encodeEditorSnapshot({
     'mode': _mode.name,
+    'documentMode': _documentMode.name,
     'sample': _sample.text,
     'details': _details?.toJson(),
     'acquisition': _acquisition,
@@ -119,6 +122,7 @@ class _SiteReadingEditorPageState extends State<SiteReadingEditorPage>
 
   SiteReadingSettings _settings() => SiteReadingSettings(
     mode: _mode,
+    documentMode: _documentMode,
     video: widget.site.readingSettings?.video,
     detailsRule: _mode == SiteReadingMode.details ? _detailRule() : null,
     readLink: _mode == SiteReadingMode.details && _separateLink
@@ -401,6 +405,46 @@ class _SiteReadingEditorPageState extends State<SiteReadingEditorPage>
             '保存するまではサイト設定を変更しません。',
           ),
           const SizedBox(height: 16),
+          DropdownButtonFormField<SiteDocumentMode>(
+            key: const ValueKey('site-document-mode'),
+            initialValue: _documentMode,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: '本文の読み取り方式',
+              border: OutlineInputBorder(),
+            ),
+            items: [
+              for (final mode in SiteDocumentMode.values)
+                DropdownMenuItem(value: mode, child: Text(mode.label)),
+            ],
+            onChanged: _busy
+                ? null
+                : (value) {
+                    if (value == null) return;
+
+                    setState(() {
+                      _documentMode = value;
+                      if (value == SiteDocumentMode.sitePdf) {
+                        _mode = SiteReadingMode.chapters;
+                      }
+                    });
+                  },
+          ),
+          const SizedBox(height: 8),
+          Text(switch (_documentMode) {
+            SiteDocumentMode.automatic =>
+              '既存設定の動作を維持します。'
+                  'Windowsの確認済みサイトでは従来のPDF判定を維持します。',
+            SiteDocumentMode.images =>
+              '通常の本文画像・動画の設定を使用します。'
+                  'サイトPDF画面への自動振り分けは行いません。',
+            SiteDocumentMode.sitePdf =>
+              '確認済みサイト専用です。巻一覧からPDF画面を開きます。'
+                  'Windowsは既存のダウンロード受信を使用します。'
+                  'iOS・Androidはサイト表示と端末PDFの選択・登録に対応し、'
+                  'サイトからの直接受信はまだ行いません。',
+          }),
+          const SizedBox(height: 16),
           DropdownButtonFormField<SiteReadingMode>(
             key: ValueKey('reading-mode-${_mode.name}'),
             initialValue: _mode,
@@ -413,7 +457,7 @@ class _SiteReadingEditorPageState extends State<SiteReadingEditorPage>
               for (final mode in SiteReadingMode.values)
                 DropdownMenuItem(value: mode, child: Text(mode.label)),
             ],
-            onChanged: _busy
+            onChanged: _busy || _documentMode == SiteDocumentMode.sitePdf
                 ? null
                 : (value) {
                     if (value != null) {

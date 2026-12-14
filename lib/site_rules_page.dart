@@ -416,7 +416,10 @@ class _SiteRulesPageState extends State<SiteRulesPage> {
           ListTile(
             leading: const Icon(Icons.alt_route),
             title: const Text('一覧からの開き方'),
-            subtitle: Text(site.readingMode.label),
+            subtitle: Text(
+              '${site.readingMode.label}\n'
+              '${(site.readingSettings?.documentMode ?? SiteDocumentMode.automatic).label}',
+            ),
             onTap: _busy ? null : () => _editReading(site),
           ),
           if (site.readingMode == SiteReadingMode.chapters)
