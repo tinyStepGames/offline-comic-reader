@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:html/parser.dart' as html_parser;
 
 import 'html_probe.dart';
+import 'search_first_page_url.dart';
 import 'rule_browse_client.dart';
 
 // browse-auth-recovery-url-v2
@@ -110,6 +111,10 @@ class BrowseAuthRecoveryRequest {
 }
 
 String _normalizedPath(Uri uri) {
+  // pdftoshokan-search-first-page-v1
+  // 同じ検索語の /page/1 の有無だけを同一視する。
+  // origin・検索語・2ページ目以降・クエリの検証は維持する。
+  uri = htmlProbeUri(canonicalSearchFirstPageUrl(uri.toString()));
   var path = uri.path;
 
   // https://example.com と https://example.com/ を同じにする。

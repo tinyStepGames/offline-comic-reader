@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'services/html_probe.dart';
+import 'services/raw_search_request.dart';
 import 'services/browse_webview_state.dart';
 // ios-browse-session-v1
 import 'services/browse_web_session.dart';
@@ -606,7 +607,7 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
                 : InAppWebView(
                     webViewEnvironment: _environment,
                     initialUrlRequest: URLRequest(
-                      url: WebUri(_initial.toString()),
+                      url: browseRequestWebUri(widget.url),
                     ),
                     initialSettings: InAppWebViewSettings(
                       javaScriptEnabled: true,

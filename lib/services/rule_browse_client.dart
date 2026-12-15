@@ -113,12 +113,13 @@ class RuleBrowseClient {
       throw const FormatException('この取得条件ではページ番号を指定できません');
     }
 
-    final target = htmlProbeUri(
-      targetUrl ??
-          (kind == 'works' && pagination != null
-              ? pagination.url(pageNumber ?? pagination.start)
-              : template.pageUrl),
-    );
+    final targetInput =
+        targetUrl ??
+        (kind == 'works' && pagination != null
+            ? pagination.url(pageNumber ?? pagination.start)
+            : template.pageUrl);
+
+    final target = htmlProbeUri(targetInput);
 
     if (target.origin != sample.origin) {
       throw const FormatException(
@@ -129,7 +130,9 @@ class RuleBrowseClient {
 
     final page = template.acquisition == 'renderedDom'
         ? await renderedFetcher!(
-            target.toString(),
+            kind == 'works' && site.searchSettings?.spaceEncoding == 'raw'
+                ? targetInput
+                : target.toString(),
             cancelToken: cancelToken,
             allowedOrigin: target.origin,
             groupSelector: template.groupSelector,

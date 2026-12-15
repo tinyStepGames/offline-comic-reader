@@ -1,4 +1,5 @@
 import 'html_probe.dart';
+import 'search_first_page_url.dart';
 
 /// 例: https://example.com/list?page={page;1}
 /// プレースホルダーはURLのパス・クエリ部分に1個だけ使用できる。
@@ -61,7 +62,10 @@ class PageUrlTemplate {
 
     // 認証情報なし・HTTPSの検証。フラグメントは呼び出し元で拒否。
     htmlProbeUri(value);
-    return value;
+
+    // pdftoshokan-search-first-page-v1
+    // 対象サイトの検索1ページ目だけ /page/1 を省略する。
+    return canonicalSearchFirstPageUrl(value);
   }
 
   void validateOrigin(String sampleUrl) {

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'html_probe.dart';
+import 'raw_search_request.dart';
 import 'browse_webview_state.dart';
 // ios-browse-session-v1
 import 'browse_web_session.dart';
@@ -127,7 +128,7 @@ Future<HtmlProbePage> fetchRenderedDownloadPage(
     webView = HeadlessInAppWebView(
       webViewEnvironment: environment,
       initialSize: const Size(1024, 768),
-      initialUrlRequest: URLRequest(url: WebUri(target.toString())),
+      initialUrlRequest: URLRequest(url: browseRequestWebUri(input)),
       initialSettings: InAppWebViewSettings(
         javaScriptEnabled: true,
         useShouldOverrideUrlLoading: true,

@@ -14,14 +14,17 @@ SavedSiteRule makeSiteSearchPlan(SavedSiteRule site, String keyword) {
   final source =
       settings.rule ?? site.tagNavigation?.rule ?? site.rules['works']!;
   final template = settings.template;
-  final target = htmlProbeUri(template.url(keyword));
+  final targetInput = template.url(keyword);
+  final target = htmlProbeUri(targetInput);
 
   final effective = ListExtractionRule(
-    pageUrl: target.toString(),
+    pageUrl: settings.spaceEncoding == 'raw' ? targetInput : target.toString(),
     groupSelector: source.groupSelector,
     fields: Map.of(source.fields),
     kind: 'works',
-    acquisition: source.acquisition,
+    acquisition: settings.spaceEncoding == 'raw'
+        ? 'renderedDom'
+        : source.acquisition,
     details: Map.of(source.details),
     paginationUrl: template.paginationUrl(keyword),
   );

@@ -35,10 +35,12 @@ class _SiteSearchPageState extends State<SiteSearchPage> {
         throw const FormatException('サイト管理から検索設定を追加してください');
       }
 
-      final keyword = normalizeSiteSearchKeyword(
-        _query.text,
-        normalizeSpaces: settings.normalizeSpaces,
-      );
+      final keyword = settings.spaceEncoding == 'raw'
+          ? validateRawSiteSearchKeyword(_query.text)
+          : normalizeSiteSearchKeyword(
+              _query.text,
+              normalizeSpaces: settings.normalizeSpaces,
+            );
 
       final plan = makeSiteSearchPlan(widget.site, keyword);
 

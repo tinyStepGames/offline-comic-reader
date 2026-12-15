@@ -171,7 +171,7 @@ class _SiteSearchEditorPageState extends State<SiteSearchEditorPage>
         fields: Map.of(source.fields),
         details: Map.of(source.details),
         kind: 'works',
-        acquisition: source.acquisition,
+        acquisition: _encoding == 'raw' ? 'renderedDom' : source.acquisition,
       );
 
       await Navigator.of(context).push<void>(
@@ -281,12 +281,13 @@ class _SiteSearchEditorPageState extends State<SiteSearchEditorPage>
           DropdownButtonFormField<String>(
             initialValue: _encoding,
             decoration: const InputDecoration(
-              labelText: 'クエリ内のスペースの送信方法',
+              labelText: '検索語のURLへの渡し方',
               border: OutlineInputBorder(),
             ),
             items: const [
               DropdownMenuItem(value: 'plus', child: Text('+（フォーム方式）')),
               DropdownMenuItem(value: 'percent', child: Text('%20（パーセント方式）')),
+              DropdownMenuItem(value: 'raw', child: Text('無加工（日本語をそのまま・試験）')),
             ],
             onChanged: _busy
                 ? null
@@ -299,7 +300,7 @@ class _SiteSearchEditorPageState extends State<SiteSearchEditorPage>
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('全角・連続スペースを通常のスペースに統一'),
-            subtitle: const Text('無効でも入力前後の空白は除去します'),
+            subtitle: const Text('通常方式のみ適用。無加工方式では空白の整形を行いません'),
             value: _normalizeSpaces,
             onChanged: _busy
                 ? null
@@ -370,7 +371,9 @@ class _SiteSearchEditorPageState extends State<SiteSearchEditorPage>
           ),
           const SizedBox(height: 16),
           const Text(
-            '検索語は未加工の文字列で入力してください。'
+            '無加工方式は日本語を変換せずWebViewへ渡す試験機能です。'
+            '日本語はそのまま、単語間の半角スペースだけ%20に変換します。\n'
+            '通常方式でも、検索語は未加工の文字列で入力してください。'
             '%20などへの事前変換は不要です。\n'
             'AND・OR検索の意味はサイト側の検索仕様に従います。\n'
             '設定は「サイト一式のJSON・QR」に含まれます。',
