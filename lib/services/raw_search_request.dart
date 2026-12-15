@@ -22,3 +22,21 @@ WebUri browseRequestWebUri(String input) {
 
   return WebUri(input, forceToStringRawValue: true);
 }
+
+/// 手動操作用。最初に指定した取得元の中だけで移動する。
+WebUri manualSearchEntryRequest({
+  required String input,
+  required String allowedOrigin,
+  required bool openHome,
+}) {
+  final checked = htmlProbeUri(input);
+
+  if (checked.origin != allowedOrigin) {
+    throw const FormatException('取得元が一致しません');
+  }
+
+  // ホームへ移動する場合も、元の入力の安全性を確認する。
+  final original = browseRequestWebUri(input);
+
+  return openHome ? browseRequestWebUri('${checked.origin}/') : original;
+}

@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'services/html_probe.dart';
 import 'services/raw_search_request.dart';
+import 'manual_browse_navigation_menu.dart';
 import 'services/browse_webview_state.dart';
 // ios-browse-session-v1
 import 'services/browse_web_session.dart';
@@ -64,6 +65,7 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
   bool _silentControls = false;
   bool _polling = false;
   bool _capturing = false;
+  bool _manualNavigationBusy = false;
   bool _finished = false;
   bool _auto = true;
   int _generation = 0;
@@ -151,12 +153,65 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
       uri.userInfo.isEmpty &&
       uri.origin == widget.allowedOrigin;
 
+  // manual-browse-controls-all-platforms-v1
+  Future<void> _navigateManualSearchEntry(bool openHome) async {
+    final controller = _controller;
+
+    if (!mounted ||
+        !widget.manualCapture ||
+        controller == null ||
+        _finished ||
+        _capturing ||
+        _manualNavigationBusy ||
+        widget.cancelToken.isCancelled) {
+      return;
+    }
+
+    try {
+      final request = manualSearchEntryRequest(
+        input: widget.url,
+        allowedOrigin: widget.allowedOrigin,
+        openHome: openHome,
+      );
+
+      setState(() {
+        _manualNavigationBusy = true;
+        _auto = false;
+        _generation++;
+        _resetWaiting();
+        _status = openHome
+            ? 'サイトトップを開きます。サイト内で目的のページを開いてください。'
+            : '元の取得先URLを開きます。';
+      });
+
+      await controller.stopLoading();
+
+      if (!mounted || _finished || widget.cancelToken.isCancelled) {
+        return;
+      }
+
+      // WebViewは作り直さず、同じ表示・保存環境で移動する。
+      await controller.loadUrl(urlRequest: URLRequest(url: request));
+    } catch (_) {
+      if (mounted && !_finished) {
+        setState(() {
+          _status = 'ページを開けませんでした。自動再試行は行いません。';
+        });
+      }
+    } finally {
+      if (mounted && !_finished) {
+        setState(() => _manualNavigationBusy = false);
+      }
+    }
+  }
+
   Future<void> _poll() async {
     final controller = _controller;
     if (!mounted ||
         controller == null ||
         _finished ||
         _polling ||
+        _manualNavigationBusy ||
         _capturing ||
         widget.cancelToken.isCancelled) {
       return;
@@ -295,6 +350,7 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
     final controller = _controller;
     if (controller == null ||
         _capturing ||
+        _manualNavigationBusy ||
         _finished ||
         widget.cancelToken.isCancelled) {
       return;
@@ -553,6 +609,20 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
     backgroundColor: Colors.black,
     appBar: AppBar(
       title: Text(widget.manualCapture ? 'ページを確認・認証' : 'ページを表示して一覧を取得'),
+      actions: [
+        if (widget.manualCapture)
+          ManualBrowseNavigationMenu(
+            enabled:
+                _controller != null &&
+                !_capturing &&
+                !_manualNavigationBusy &&
+                !_finished &&
+                !widget.cancelToken.isCancelled,
+            onSelected: (openHome) {
+              unawaited(_navigateManualSearchEntry(openHome));
+            },
+          ),
+      ],
     ),
     body: SafeArea(
       child: Column(
@@ -568,8 +638,9 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
                   widget.manualCapture
                       ? '必要な認証を行い、目的の一覧が表示されたことを確認してから'
                             '「このページから取得」を押してください。'
-                            'Windowsでは認証状態をこの端末に保存し、'
-                            '次のページでも利用します。'
+                            '通常閲覧と同じアプリ内の保存環境を使用します。'
+                            '外部ブラウザーとは認証状態を共有しません。'
+                            '右上のメニューからサイトトップへ移動できます。'
                             '認証の自動操作は行いません。'
                       : widget.imageAttribute == null
                       ? '自動取得は件数・HTMLサイズの安定で判断します。'
@@ -592,7 +663,11 @@ class _RenderedRulePageState extends State<RenderedRulePage> {
                         }),
                 ),
                 FilledButton.icon(
-                  onPressed: _controller == null || _capturing || _count == 0
+                  onPressed:
+                      _controller == null ||
+                          _capturing ||
+                          _manualNavigationBusy ||
+                          _count == 0
                       ? null
                       : _capture,
                   icon: const Icon(Icons.download_outlined),
